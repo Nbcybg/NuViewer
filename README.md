@@ -1,6 +1,6 @@
 # NuViewer
 
-A very fast, very light image viewer for Windows. Written in Rust on Win32 + Direct3D 11. Free, MIT licence, open source.
+A very fast, very light image viewer for Windows - with a gallery, an editor, an importer, a notepad and an Explorer preview beside it. Written in Rust on Win32 + Direct3D 11. Free, MIT licence, open source.
 
 Website <https://nuviewer.noobcyborg.com> · Support and user feedback <https://discord.com/channels/1572474506872750212/1572474507363491842>
 
@@ -17,7 +17,7 @@ right-click > Print, `Ctrl+P`); extra formats and commands through [plug-ins](do
 - Shrinking to fit the screen stays sharp (mipmaps + bicubic resampling in linear light), unlike viewers that
   just bilinear-scale.
 - A real gallery with cached thumbnails, EXIF panel, slideshow, and basic file management.
-- Small (the whole app is one exe), no runtime. Comes with a per-user installer (no administrator rights).
+- Small (each program is one exe, no runtime). Comes with a per-user installer (no administrator rights).
 
 ## Formats
 
@@ -109,7 +109,7 @@ wide scan (more than 1.2 × as wide as tall, i.e. a double-page spread already) 
 should be the **first of a pair** and press `Shift+B`: pairs now start there (remembered for that folder during the run).
 `Ctrl+B` swaps the sides for right-to-left books. Next / previous move a whole spread; the slideshow too.
 
-## Menu bar, zoom keys, credits (all three programs)
+## Menu bar, zoom keys, credits (every program)
 
 Put the pointer on the **top edge** of the window, or tap **Alt** (or **F10**): a menu bar (File, Edit, View, ... Help) appears; **Alt+F**,
 **Alt+E**, **Alt+V** ... open a menu, Left / Right / Enter / Esc work inside the bar. **Ctrl +** and **Ctrl -** zoom (in the gallery:
@@ -124,9 +124,9 @@ open-source libraries NuViewer stands on) are at the bottom of it.
   sound (Shift+M) and volume. On a video or a sound, **mark in / out** (`Shift+Home` / `Shift+End`, or the two buttons beside the track) and **Save trim…**
   (`Ctrl+Shift+T`, Tools) writes the range as a new MP4 next to the file; **Save GIF…** (`Ctrl+Shift+I`) writes it as an animated GIF. Both re-encode,
   never touch the source, and can be cancelled. A WAV is shown as its waveform. Video Windows has no decoder for (10-bit 4:2:2 camera files, MXF) is played through a copy that
-  ffmpeg makes in the background, if ffmpeg is installed (Settings > Archives && PDF). R3D / MXF / BRAW play through a proxy file with the same name when one exists.
+  ffmpeg makes in the background, if ffmpeg is installed (Settings > Archives & PDF). R3D / MXF / BRAW play through a proxy file with the same name when one exists.
 - **360 view:** Shift+P on a picture twice as wide as it is high (drag looks around, wheel zooms).
-- **Dim:** Shift+D darkens the screen (how much: Settings > Screen && play). **Canvas:** a colour, the picture itself blurred, or a picture file of your own.
+- **Dim:** Shift+D darkens the screen (how much: Settings > Screen & play). **Canvas:** a colour, the picture itself blurred, or a picture file of your own.
 - **Reading style:** Ctrl+B switches Western (left to right) and Japanese (right to left) reading in read mode.
 
 ## NuQuick (Space-bar preview in Explorer)
@@ -234,6 +234,14 @@ thread so the window never waits. Details, speed numbers and status: `docs/nuedi
 * **Presets**: *Save this look as a preset* in the Presets section; a click applies one. NuGallery's *Convert* can apply a preset or the
   edits in the pair files to many pictures at once.
 
+## NuImporter (the import tool)
+
+`nuimporter.exe` brings pictures in, from five source tabs on a hand-drawn window: **Screen** (a region or the whole screen), **Clipboard** (Windows' clipboard history, read in RAM through the official API), **Files** (files and folders), **Drive** (drives and cards) and **Camera** (a USB webcam, a WIA device, or a cable camera through the bundled libgphoto2 / EDSDK). A live preview with a film strip sits in the middle, the output (folder, name pattern, format, quality) and the activity list on the right; the side panels collapse, and the camera tab records video and has its own live view, histogram and focus controls. `F1` lists every key and each one can be remapped in Settings > Mouse & keyboard. Details: `docs/importer.md`.
+
+## NuNote (the notepad)
+
+`nunote.exe` edits text files with syntax colours (text, Markdown, JSON, HTML / XML / CSS / JS / TS, YAML, TOML, INI, Rust, Python, C family, shell, SQL, batch, PowerShell), shows rendered Markdown beside the source (`Ctrl+1` source, `Ctrl+2` rendered, `Ctrl+3` split) and keeps the file's encoding and line ends. Find / replace, go to line, word wrap and zoom; `E` in the viewer or `F4` in the gallery opens a text file in it.
+
 ## Keys and mouse (the viewer)
 
 Press **F1** (or **H**) in the app for this list; these are the defaults and **Settings** changes them.
@@ -328,13 +336,25 @@ files (`DSC_0001.jpg, DSC_0002.jpg …`) look exactly like a sequence.
 
 The **playback bar** at the bottom of the viewer (near the bottom edge, or always) controls whatever plays over time:
 a slideshow, an animated GIF/APNG/WebP (play/pause, frame stepping, seek, speed) or a sequence (play/pause, frame stepping,
-seek, frames per second). It is built so video and music can use the same bar later (play/pause, seek, time, speed,
-volume); there is no video or audio decoder yet.
+seek, frames per second). Video and sound use the same bar (play/pause, seek, time, speed, volume).
 
 - **0.4.1:** colour picker (K) and palette (Ctrl+K) in the viewer, gallery and editor; hue curves and a colour warper in NuEditor; borderless window (Shift+F11); every text box editable (select all, copy, paste, menu); see `CHANGELOG.md`.
 - **0.4.0:** fonts (specimen sheet with your own sentence, Settings > General), many more archives / disc images (CAB, ISO, DMG, WIM, cpio, RPM, DEB, tar in gzip ...), game packs, Krita / OpenRaster / GIMP XCF / Paint Shop Pro / CorelDRAW / XPS / DWF / U3D / VRML files, see `CHANGELOG.md` and `docs/session19.md`.
 - **0.3.2:** the 16 NuGallery bugs and 2 viewer bugs of 2026-11-17 (a video as the first picture no longer freezes on its first frame; damaged / streamed zips open; folder tree with right click, drag and drop and sideways scroll; Back / Forward keep the view; hints; Open with; video preview with controls; fit enlarges small pictures), see `CHANGELOG.md` and `docs/session18.md`.
 - **0.3.1:** more clipart and legacy formats (PCD, DCX, CLP, CIN, DPX, PDN, WAL, WAD, CPT, PS, HP-GL, CGM, flat DXF); the full list of what opens, what NuEditor can edit and each format's name is in `docs/formats.csv`.
+
+## New in 0.10.0-alpha1
+
+Details: `CHANGELOG.md`.
+
+- **NuImporter got a hand-drawn window** like NuEditor's and NuGallery's: a source tab bar (Screen / Clipboard / Files / Drive / Camera), collapsible side panels, a preview that zooms and pans, a film strip of the session, a live camera preview, a full shortcut set (`F1` lists it; every key can be remapped) with hover tooltips, and `NV-9001`…`NV-9009` error codes for import and camera failures.
+- **The Clipboard tab reads Windows' clipboard history** through the official WinRT API (no hook, no polling, no disk writes): the strip lets you copy an item back, keep it, remove it or bulk-save everything to the output folder.
+- **NuGallery's batch convert grew up:** AVIF / JPEG XL / lossy WebP through your own ffmpeg, transparency kept instead of silently flattened, downscale by percent / long edge / width / height, a complete per-run log, an after-job power action, and a skip option for pictures already converted. **Convert video…** transcodes clips through ffmpeg with an automatic or manual plan, a file-size target and frame-rate changes. Batches run in NuTasks and resume after a restart.
+- **NuGallery finds duplicate and similar pictures** (exact or near, by perceptual hash) and cleans them up as one undoable step; **collections (Picks)** gather pictures from several folders; **Make a contact sheet** and **Make a slideshow** joined *Make a PDF*.
+- **NuEditor: Auto** measures a picture and writes white balance, exposure and the black / white points into the sliders; **Colour checker** solves a 24-patch chart; **Fisheye / lens correction** straightens a fisheye shot or bends a picture.
+- **Trim a video or sound** into a new MP4 and **save a GIF** of a video from the viewer.
+- **Undo is safer:** the shared edit journal is rewritten under a lock and atomically, and a restore refuses to put an old original over a picture that changed since. **Copy picture** copies the edited pixels; NuGallery can take back a burn-in.
+- **The six mock-up languages are complete:** German, Spanish, French, Portuguese (Brazil), Chinese (Simplified) and Japanese now have every key English has.
 
 ## New in 0.7.0
 
@@ -438,13 +458,13 @@ cargo build --release
 cargo test
 ```
 
-The exes are `target\release\nuviewer.exe` and `target\release\nugallery.exe` (keep them in one folder). If the drive holding the project is short on space, point cargo elsewhere
+The programs are `target\release\nuviewer.exe`, `nugallery.exe`, `nueditor.exe`, `nuimporter.exe`, `nuquick.exe` and `nunote.exe` (keep them in one folder; the setup is `nuviewer-setup.exe`). If the drive holding the project is short on space, point cargo elsewhere
 with `CARGO_TARGET_DIR`.
 
 `tools\package.ps1` builds a release and produces
 
 - `dist\NuViewer-<version>-setup.exe`: installer and uninstaller in one file (see below),
-- `dist\NuViewer-<version>-win64.zip`: portable copy (both exes, this file, and `.cmd` helpers for the file types).
+- `dist\NuViewer-<version>-portable-win64.zip`: portable copy (the programs, this file, and `.cmd` helpers for the file types).
 
 ### Installer
 
@@ -477,6 +497,7 @@ nuviewer           the viewer (start-up, one picture at a time, HUD, film strip,
 nugallery          the gallery program (grid / details / list, panels, menus, file operations, batch)
 nueditor           the editor (recipe engine, panel, retouching, import mode)
 nuimporter         scanner, screenshot, clipboard, camera, pictures inside files
+nunote             the notepad (syntax colours, rendered Markdown beside the source)
 nuquick            Space-bar preview for Explorer (resident agent + borderless preview window) and the screenshot hot keys
 setup              installer / uninstaller (carries a compressed nuviewer.exe)
 ```
