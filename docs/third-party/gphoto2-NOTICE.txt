@@ -1,0 +1,16 @@
+Bundled third-party software: libgphoto2
+
+This product includes the gphoto2 command-line tool and the libgphoto2 camera access
+library (version 2.5.34 / CLI 2.5.32), built by MSYS2 (mingw-w64-ucrt-x86_64-gphoto2 and
+mingw-w64-ucrt-x86_64-libgphoto2) from the official sources at https://www.gphoto.org/,
+together with supporting libraries (libusb, libexif, libxml2, libjpeg-turbo, libiconv,
+gettext-runtime, libltdl, readline, popt, termcap, zlib).
+
+libgphoto2 and the gphoto2 tool are free software distributed under the terms of the
+GNU General Public License (version 2 or later). The full licence texts are in the
+licenses/ folder next to the binaries, and the corresponding source code is available
+from the projects above and from MSYS2 (https://www.msys2.org/). Each supporting library
+keeps its own licence (mostly LGPL/BSD/MIT), also in licenses/.
+
+NuImporter uses this runtime only to capture pictures from PTP cameras; Canon cameras
+are captured through Canon's EDSDK instead. See third_party/gphoto2/README.md.

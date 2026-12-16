@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog, NuViewer</title>
+<meta name="description" content="What changed in each NuViewer release, newest first.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='52 196 976 688'%3E%3Cpath fill='%233d8bff' d='M536.9 807.2c-31.7-.5-63-9.8-89.7-27.6-2.8-1.8-5.5-3.8-8.1-5.8-37.3-26.5-61.5-68.9-61.5-116.8V511.9l-.4-3.9c-4-35.6-36.4-61.9-73.8-60-34 1.8-61.3 26.4-65.9 57.7v290.5c0 6.1-5.2 11-11.5 11H96.9c-6.4 0-11.5-4.9-11.5-11V337.7c0-6.1 5.2-11 11.5-11h13.8c46.6 0 87.3 24.1 109.4 59.9 3.4-5.7 7.5-11.1 12.1-16 17-19.7 53.7-50.6 118.4-56.1 6.1-.6 12.2-.9 18.3-.8h2.3c31.5.6 62.5 10 89.1 27.6 2.8 1.8 5.5 3.8 8.1 5.8 37.3 26.5 61.5 68.9 61.5 116.8v145.1l.4 3.9c4 35.6 36.4 61.9 73.8 60 37.4-1.9 66.6-31.4 66.6-67.2V324.7c0-6.1 5.2-11 11.5-11h129c6.4 0 11.5 4.9 11.5 11v458c0 6.1-5.2 11-11.5 11h-13.8c-46.7 0-87.6-24.2-109.5-60.2-.1.2-.2.3-.3.5l.2 0s-38.9 73.4-150.6 73.4z'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+.page-head { padding: 64px 0 56px; }
+.page-head h1 { font: 500 48px/1.08 var(--font); letter-spacing: -0.02em; max-width: 18ch; }
+.page-head .lead { max-width: 40rem; }
+.head-links { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 12px; }
+
+.releases { border-top: 1px solid var(--line); padding-bottom: 96px; }
+.rel { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 48px; padding: 40px 0; border-bottom: 1px solid var(--line); }
+.rel-meta { position: sticky; top: 24px; align-self: start; }
+.rel-meta .ver { font: 500 24px/1 var(--font); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.rel-meta .date { margin-top: 8px; font: 400 12px/16px var(--mono); color: var(--text-3); }
+.rel-meta .tag { margin-top: 12px; display: inline-flex; height: 24px; align-items: center; padding: 0 8px; border-radius: 6px; font: 400 12px/1 var(--mono); color: var(--accent); border: 1px solid var(--line-strong); }
+.rel-body { max-width: 46rem; }
+.rel-body .intro { color: var(--text-2); margin-bottom: 24px; }
+.rel-body h3 { font: 500 15px/20px var(--font); color: var(--text-3); margin: 32px 0 12px; }
+.rel-body h3:first-child { margin-top: 0; }
+.rel-body ul { padding: 0; display: grid; gap: 12px; }
+.rel-body li { list-style: none; padding-left: 20px; position: relative; color: var(--text-2); }
+.rel-body li::before { content: ""; position: absolute; left: 0; top: 11px; width: 8px; height: 1px; background: var(--text-3); }
+.rel-body li b { font-weight: 500; color: var(--text); }
+.rel-body kbd { margin: 0 1px; }
+.rel-body code { font: 400 13px/1 var(--mono); color: var(--text); background: var(--raised); padding: 2px 6px; border-radius: 4px; }
+.earlier { padding: 40px 0 0; color: var(--text-2); }
+
+@media (max-width: 860px) {
+  .page-head { padding: 40px 0 32px; }
+  .page-head h1 { font-size: 36px; }
+  .rel { grid-template-columns: 1fr; gap: 20px; padding: 32px 0; }
+  .rel-meta { position: static; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; }
+  .rel-meta .date, .rel-meta .tag { margin-top: 0; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="nav">
+      <a class="brand" href="index.html" aria-label="NuViewer home">
+        <svg viewBox="52 196 976 688" fill="currentColor" aria-hidden="true"><path d="M536.933,807.191C505.234,806.694 473.95,797.381 447.181,779.602C444.399,777.754 441.688,775.83 439.051,773.835C401.73,747.353 377.544,704.903 377.544,657.053L377.544,511.947L377.108,508.071C373.104,472.499 340.699,446.136 303.334,448.053C269.336,449.797 242.04,474.401 237.397,505.773L237.397,796.309C237.397,802.384 232.247,807.309 225.893,807.309L96.902,807.309C90.548,807.309 85.397,802.384 85.397,796.309L85.397,337.69C85.397,331.615 90.548,326.69 96.902,326.69L110.657,326.69C157.27,326.69 198.005,350.75 220.02,386.589C223.428,380.857 227.558,375.535 232.163,370.577C249.216,350.911 285.86,319.976 350.593,314.524C356.698,313.916 362.82,313.642 368.93,313.697L370.815,313.725C402.281,314.361 433.334,323.748 459.907,341.398C462.69,343.246 465.4,345.17 468.037,347.165C505.358,373.647 529.544,416.096 529.544,463.947L529.544,609.053L529.98,612.928C533.984,648.5 566.39,674.863 603.754,672.947C641.119,671.03 670.388,641.503 670.388,605.725L670.388,324.69C670.388,318.615 675.539,313.69 681.893,313.69L810.884,313.69C817.237,313.69 822.388,318.615 822.388,324.69L822.388,782.719C822.388,788.794 817.237,793.719 810.884,793.719L797.128,793.719C750.389,793.719 709.559,769.529 687.587,733.528C687.501,733.676 687.414,733.823 687.328,733.97L687.536,733.951C687.536,733.951 648.641,807.309 536.926,807.309L536.933,807.191Z" transform="matrix(1.3019,0,0,1.36162,-50.9244,-223.19)"/></svg>
+        NuViewer
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="index.html#formats">Formats</a>
+        <a href="index.html#culling">Culling</a>
+        <a href="index.html#more">Features</a>
+        <a href="index.html#trust">Trust</a>
+        <a href="changelog.html" aria-current="page" style="color:var(--text)">Changelog</a>
+        <a class="btn btn-primary btn-sm" href="index.html#download">Download</a>
+      </nav>
+      <details class="menu">
+        <summary>Menu</summary>
+        <div class="menu-list">
+          <a href="index.html#formats">Formats</a>
+          <a href="index.html#culling">Culling</a>
+          <a href="index.html#more">Features</a>
+          <a href="index.html#trust">Trust</a>
+          <a href="changelog.html">Changelog</a>
+          <a href="index.html#download">Download</a>
+        </div>
+      </details>
+    </div>
+
+    <div class="page-head">
+      <div class="eyebrow">Changelog</div>
+      <h1>What changed in each release</h1>
+      <p class="lead">Newest first. Each release also says what was not verified, so you can see where the work stands.</p>
+      <div class="head-links">
+        <a class="btn btn-secondary btn-sm" href="../CHANGELOG.md">Full changelog</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap releases">
+
+  <article class="rel" id="v0-9-0-alpha1">
+    <div class="rel-meta"><div class="ver">0.9.0-alpha1</div><div class="date">5 Dec 2026</div><span class="tag">Latest</span></div>
+    <div class="rel-body">
+      <p class="intro">The alpha gate: the data-loss and shutdown fixes from the bug hunt, the seven interface fixes, and a fresh package. This is an alpha: the list of things not verified is on the download page.</p>
+      <h3>Fixed</h3>
+      <ul>
+        <li><b>Windows shutdown and sign-out no longer lose unsaved work.</b> NuNote asks to save through <code>WM_QUERYENDSESSION</code>, and NuEditor's save question runs through the same close path as the close box</li>
+        <li><b>A failed undo stays on the undo stack</b>, and only the parts of a group that still need doing are kept, so another <kbd>Ctrl</kbd><kbd>Z</kbd> tries again</li>
+        <li><b>NuEditor's blur no longer overflows at extreme typed values</b>: the radii are computed in 64-bit and clamped, and the extreme test passes in debug and release</li>
+        <li><b>Deleting a picture takes its <code>.xmp</code> rating and <code>.nuedit</code> edit files with it</b>, in the Recycle Bin and permanently, in the viewer and the gallery; the confirmation says so and <kbd>Ctrl</kbd><kbd>Z</kbd> brings them back. A shared RAW <code>.xmp</code> stays while another RAW of that name exists</li>
+        <li><b>NuTasks sends a notification when it pauses itself</b> (disk full or AI engine unavailable) with the reason, at the moment it pauses</li>
+        <li><b>Quick edit and the right-panel properties act on every frame of a folded image sequence</b>, not only the frame on the tile</li>
+        <li><b>Old ANSI text files preview correctly</b>: the PC's own code page is tried when the bytes are not UTF-8, and accepted only when the text writes back to the same bytes</li>
+        <li><b>The gallery's tree tests no longer fail at random</b>: every test has its own temporary folder. Ten consecutive runs: 91 passed, 0 failed each</li>
+      </ul>
+      <h3>Interface</h3>
+      <ul>
+        <li><b>F1 help fits the screen</b>: two wrapped columns, a search box, scrolling with a position thumb, and the credits always at the bottom</li>
+        <li><b>NuEditor's tool strip shrinks to fit</b> and never runs under the right panel; long labels are shortened instead of painted over the next button</li>
+        <li>The <b>Upscale by model</b> preview uses the DPI-scaled form font; the <b>RAW + JPG</b> check box sits inside its group in Settings</li>
+        <li><b>Batch rename shows its preview at once</b> and follows every keystroke; <b>developer timings are off by default</b>; NuGallery's <b>first run pins the toolbar</b> and points at the edge menus and F1</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-8-0">
+    <div class="rel-meta"><div class="ver">0.8.0</div><div class="date">24 Nov 2026</div></div>
+    <div class="rel-body">
+      <h3>Added</h3>
+      <ul>
+        <li><b>Eleven skins</b> for the viewer, gallery and editor: Nu Dark, Nu Light, Marigold, Rouge, Verdant, Azure, Bumblebee, Candy Shell, Aubergine, Greyscale and Jet Black. Right-click, View, Skin, or <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>K</kbd> for the next one. A test checks that every skin's text is readable on its own backgrounds</li>
+        <li><b>Open</b> (<kbd>Ctrl</kbd><kbd>O</kbd>), <b>Save as</b> (<kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>S</kbd>; PNG, JPEG, lossless WebP, BMP, TIFF, TGA) and <b>Refresh</b> (<kbd>Ctrl</kbd><kbd>R</kbd>)</li>
+      </ul>
+      <h3>Changed</h3>
+      <ul>
+        <li><b>The right-click menu is grouped and short.</b> The viewer's went from about 50 lines to 22 in six groups, and NuGallery's from 41 to 26. Every line has an icon and its shortcut</li>
+        <li>Menus are drawn by NuViewer in the colours of the skin in use, in all three programs, and scale with the display</li>
+        <li>The Info panel no longer starts under the controls bar on the left edge</li>
+      </ul>
+      <h3>Not skinned yet</h3>
+      <ul><li>The Settings window and other Windows dialogs, NuEditor's tool panels, NuQuick, NuNote and NuImporter</li></ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-7">
+    <div class="rel-meta"><div class="ver">0.7</div><div class="date">23 Nov 2026</div></div>
+    <div class="rel-body">
+      <p class="intro">Layers, Spine and Live2D players, Unity bundles and quick edit. Four releases in one day, 0.7.0 to 0.7.3.</p>
+      <h3>Added</h3>
+      <ul>
+        <li><b>Layer panel</b> for PSD, GIMP XCF and OpenRaster: an eye and an opacity slider for every layer and group, a filter box, and the layer under the pointer highlighted on the picture. Save writes the picture as the panel has it</li>
+        <li><b>Spine player</b> for versions 3.8 to 4.3: animation, skin and slot lists, IK, transform, path and physics constraints, and export as snapshot, PNG frames or WebM with alpha</li>
+        <li><b>Live2D player</b> with motions, expressions and parts as layers. It needs Live2D's Cubism Core DLL, which you download yourself, and it was tested with a mock Core only</li>
+        <li><b>Unity asset bundles</b> (UnityFS, Unity 5 to 2022): the texture inside is the picture, and Extract frames saves every texture. Checked on 122 bundles of one game</li>
+        <li><b>Quick edit</b> in the viewer: rotate and flip a JPEG or PNG on the file itself, with the original kept for undo</li>
+        <li>A Layers button in the viewer controls</li>
+        <li><code>docs/addons.md</code> says which formats need a program or codec that NuViewer does not ship, and where to get it</li>
+      </ul>
+      <h3>Fixed</h3>
+      <ul>
+        <li>Spine skeletons drawn wrongly: bone positions of all 2218 bones of the test skeleton now agree with the reference runtime</li>
+        <li>Spine was soft and jerky. It is drawn on the graphics card at the size of the window, about 2 ms a frame instead of 25 to 35 ms on the CPU</li>
+        <li>Settings pages that were cut off at the bottom now scroll</li>
+        <li>NuGallery quick edit left the old picture on screen until the folder was reopened</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-6-0">
+    <div class="rel-meta"><div class="ver">0.6.0</div><div class="date">22 Nov 2026</div></div>
+    <div class="rel-body">
+      <h3>Added</h3>
+      <ul>
+        <li><b>NuGallery group view</b> by type, app, name, date or size, ascending or descending, with a count on every group header</li>
+        <li><b>NuNote</b>, a built-in notepad with syntax colours for common languages, rendered Markdown and encoding-safe saving</li>
+        <li><b>Extract frames</b> turns a video or animation into numbered pictures, a PDF into one picture per page, and a 3D model into its turntable. Transparency is kept</li>
+        <li><b>Share to</b> in every program, through the Windows share sheet</li>
+        <li><b>3D view</b> gets bones with names, outline, silhouette, a support preview for printing, and a turntable</li>
+        <li>NuEditor edits an animated GIF as a whole, and shows the camera's own white balance for RAW files</li>
+        <li>Readers for Toon Boom, Moho, Adobe Animate, Pencil2D, Synfig, OpenToonz and TVPaint files</li>
+        <li><b>Setup and portable</b>: one setup carries all six programs, and a portable zip keeps everything in a <code>Data</code> folder beside them</li>
+      </ul>
+      <h3>Not done</h3>
+      <ul>
+        <li>The setup is not code-signed</li>
+        <li>The animation-tool readers were tested on files made here, not on real project files</li>
+        <li>Languages other than English and Thai are empty mock-ups and show English</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-5-0">
+    <div class="rel-meta"><div class="ver">0.5.0</div><div class="date">18 Nov 2026</div></div>
+    <div class="rel-body">
+      <p class="intro">Trust first, culling with ratings, RAW and JPG as a choice, and plug-ins.</p>
+      <h3>Added</h3>
+      <ul>
+        <li><b>Star ratings and colour labels</b> in XMP sidecars, with the fields that Bridge, Lightroom, Camera Raw, darktable and XnView read. The picture is never touched</li>
+        <li><b>RAW and JPG as one picture or two</b> with <kbd>Shift</kbd><kbd>Q</kbd>. Two stays the default</li>
+        <li><b>Plug-ins</b>: a folder adds a picture format or a right-click command. Plug-ins are separate programs, limited to their own folder and stopped at a time limit</li>
+        <li><b>Trust</b>: an MIT licence, <code>docs/TRUST.md</code>, tests that fail if a networking library enters the code, and a list of the 239 crates NuViewer uses with their licences</li>
+      </ul>
+      <h3>Changed</h3>
+      <ul>
+        <li>Support and feedback both go to the NuViewer Discord channel. The unconfirmed Buy Me a Coffee link was removed</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-4">
+    <div class="rel-meta"><div class="ver">0.4</div><div class="date">17 to 18 Nov 2026</div></div>
+    <div class="rel-body">
+      <h3>Added</h3>
+      <ul>
+        <li><b>Colour picker</b> (<kbd>K</kbd>) copies the value under the pointer as hex, rgb, hsl, hsv or oklch, and a <b>palette</b> (<kbd>Ctrl</kbd><kbd>K</kbd>) lists the dominant colours. Nothing is computed until one is switched on</li>
+        <li><b>Hue curves and a colour warper</b> in NuEditor, worked in OKLCH, so out-of-gamut colours lose chroma instead of changing hue</li>
+        <li><b>Fonts</b> open as a specimen sheet drawn with the font itself, shaped correctly for Thai, Arabic and ligatures, with its name, designer, licence and glyph count</li>
+        <li><b>Archives and disc images</b> are listed from their own table of contents without unpacking, and zip-based packages show their first picture</li>
+        <li>Paint and design files such as Krita, GIMP, Paint Shop Pro and CorelDRAW, plus VRML models</li>
+        <li>A borderless window (<kbd>Shift</kbd><kbd>F11</kbd>), and text editing in every text box</li>
+      </ul>
+      <h3>Speed</h3>
+      <ul>
+        <li>Measured against 0.3.2, medians of 9 to 17 runs: first picture 85 ms against 86 ms, next picture 12.4 ms against 12.7 ms. The programs grew by 4 percent</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-3">
+    <div class="rel-meta"><div class="ver">0.3</div><div class="date">16 to 17 Nov 2026</div></div>
+    <div class="rel-body">
+      <h3>Fixed</h3>
+      <ul>
+        <li>A JPEG that other programs open is no longer refused. The decoder is lenient, then tries a repaired copy, then Windows' own codec</li>
+        <li>A video that was the first picture no longer stays on its first frame. 10 of 10 test clips play, where none did before</li>
+        <li>Opening a damaged 30 MP JPEG went from 2081 ms to about 220 ms, and rapid back five times from 149 ms to 41 ms</li>
+        <li>PSD files with a saved selection as a fourth channel no longer get a transparent background. The merged picture reads four to five times faster</li>
+        <li>Sixteen NuGallery bugs, among them back and forward keeping your place, the folder tree menu, and the address bar</li>
+      </ul>
+      <h3>Added</h3>
+      <ul>
+        <li>Video and sound preview in the gallery, with play, seek, time and volume</li>
+        <li>PaintTool SAI, Clip Studio Paint, MIDI through a built-in synthesizer, web pages drawn offline by Edge or Chrome, Flash files, and many older raster and vector formats</li>
+        <li>The first list of every file type NuViewer opens, which is now the formats page</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-2-0">
+    <div class="rel-meta"><div class="ver">0.2.0</div><div class="date">16 Nov 2026</div></div>
+    <div class="rel-body">
+      <h3>Added</h3>
+      <ul>
+        <li><b>Video and sound</b>, with frame stepping and Save this frame. HDR10 and HLG are tone-mapped, or kept as a 16-bit PNG</li>
+        <li><b>3D formats</b> and the picture stored inside closed scene files</li>
+        <li><b>Quick convert</b> to PNG or JPEG in one click, also from Explorer's own right-click menu</li>
+        <li><b>NuImporter</b> for scanners, screenshots, the clipboard, cameras and the pictures inside Office files and archives</li>
+        <li>In NuEditor, click any slider value and type a number</li>
+        <li>Settings as a sidebar, and the program text moved into language files with a Thai starter</li>
+      </ul>
+    </div>
+  </article>
+
+  <p class="earlier">Earlier work is in the full changelog.</p>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>NuViewer, MIT licence</span>
+    <nav aria-label="Footer">
+      <a href="index.html">Home</a>
+      <a href="formats.html">Formats</a>
+      <a href="index.html#trust">Trust</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

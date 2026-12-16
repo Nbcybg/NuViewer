@@ -1,0 +1,11 @@
+Bundled third-party software: Zadig
+
+This product includes Zadig 2.9 (https://zadig.akeo.ie/), a Windows application that
+installs generic USB drivers (WinUSB, libusb-win32, libusbK), used by NuImporter's
+"Install WinUSB driver" button so a camera can be put on the WinUSB driver that
+libusb-based capture (libgphoto2) needs on Windows.
+
+Zadig is free software distributed under the terms of the GNU General Public License
+(version 3 or later); its underlying library libwdi is LGPL version 3 or later.
+Source code: https://github.com/pbatard/libwdi. The executable is digitally signed
+"Akeo Consulting". See third_party/zadig/README.md.

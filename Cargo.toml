@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/nv-text", "crates/nv-core", "crates/nv-codecs", "crates/nv-render", "crates/nv-win", "crates/nv-editor", "crates/nv-media", "crates/nv-anim", "tools/mock-cubism", "nuviewer", "nugallery", "nueditor", "nuimporter", "nuquick", "nunote", "setup"]
+
+[workspace.package]
+version = "0.9.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+windows = "0.62"
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

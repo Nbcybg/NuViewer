@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NuViewer, a simple, fast, light image viewer for Windows</title>
+<meta name="description" content="Opens a typical photo in about 60 ms, flips between images in a frame and supports more than 300 formats, from JPEG and PNG to TGA, DDS, EXR and PSD. Free and open source.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='52 196 976 688'%3E%3Cpath fill='%233d8bff' d='M536.9 807.2c-31.7-.5-63-9.8-89.7-27.6-2.8-1.8-5.5-3.8-8.1-5.8-37.3-26.5-61.5-68.9-61.5-116.8V511.9l-.4-3.9c-4-35.6-36.4-61.9-73.8-60-34 1.8-61.3 26.4-65.9 57.7v290.5c0 6.1-5.2 11-11.5 11H96.9c-6.4 0-11.5-4.9-11.5-11V337.7c0-6.1 5.2-11 11.5-11h13.8c46.6 0 87.3 24.1 109.4 59.9 3.4-5.7 7.5-11.1 12.1-16 17-19.7 53.7-50.6 118.4-56.1 6.1-.6 12.2-.9 18.3-.8h2.3c31.5.6 62.5 10 89.1 27.6 2.8 1.8 5.5 3.8 8.1 5.8 37.3 26.5 61.5 68.9 61.5 116.8v145.1l.4 3.9c4 35.6 36.4 61.9 73.8 60 37.4-1.9 66.6-31.4 66.6-67.2V324.7c0-6.1 5.2-11 11.5-11h129c6.4 0 11.5 4.9 11.5 11v458c0 6.1-5.2 11-11.5 11h-13.8c-46.7 0-87.6-24.2-109.5-60.2-.1.2-.2.3-.3.5l.2 0s-38.9 73.4-150.6 73.4z'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Sample photographs, drawn in code. Swap for real photos with the same aspect ratio. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="gDusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3a55"/><stop offset=".62" stop-color="#c98d6c"/><stop offset="1" stop-color="#e8b98a"/></linearGradient>
+    <linearGradient id="gSea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fa9bb"/><stop offset="1" stop-color="#f0d7b4"/></linearGradient>
+    <linearGradient id="gFog" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bcc8c6"/><stop offset="1" stop-color="#e3e7e1"/></linearGradient>
+    <linearGradient id="gDune" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e5bf94"/><stop offset="1" stop-color="#f6e4c6"/></linearGradient>
+    <linearGradient id="gNight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d1524"/><stop offset="1" stop-color="#2d4a68"/></linearGradient>
+    <linearGradient id="gLake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3c5d6"/><stop offset="1" stop-color="#eadfd0"/></linearGradient>
+  </defs>
+
+  <symbol id="p-dusk" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gDusk)"/>
+    <circle cx="112" cy="56" r="9" fill="#f6dfb2"/>
+    <polygon points="0,66 18,50 34,62 52,44 74,64 96,52 120,66 142,48 160,60 160,100 0,100" fill="#4a5470"/>
+    <polygon points="0,78 24,60 44,74 66,56 92,76 118,62 140,76 160,66 160,100 0,100" fill="#303852"/>
+    <polygon points="0,90 30,76 58,88 90,74 124,88 160,78 160,100 0,100" fill="#1b1f31"/>
+  </symbol>
+  <symbol id="p-sea" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gSea)"/>
+    <circle cx="80" cy="56" r="12" fill="#fbeccd"/>
+    <rect y="58" width="160" height="42" fill="#3f6076"/>
+    <rect x="68" y="58" width="24" height="42" fill="#d7b98f" opacity=".55"/>
+    <rect x="72" y="66" width="16" height="2" fill="#f6e6c6" opacity=".7"/>
+    <rect x="74" y="74" width="12" height="2" fill="#f6e6c6" opacity=".5"/>
+    <rect x="20" y="84" width="120" height="1.5" fill="#6f93a8" opacity=".6"/>
+  </symbol>
+  <symbol id="p-forest" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gFog)"/>
+    <g fill="#8fa19a"><polygon points="10,70 18,40 26,70"/><polygon points="34,72 44,34 54,72"/><polygon points="62,70 70,42 78,70"/><polygon points="90,72 100,36 110,72"/><polygon points="120,70 128,44 136,70"/><polygon points="144,72 152,46 160,72"/></g>
+    <rect y="62" width="160" height="14" fill="#e3e7e1" opacity=".55"/>
+    <g fill="#3d5248"><polygon points="-4,100 8,52 20,100"/><polygon points="22,100 38,44 54,100"/><polygon points="64,100 78,56 92,100"/><polygon points="100,100 118,40 136,100"/><polygon points="136,100 150,58 164,100"/></g>
+    <g fill="#1a2622"><polygon points="-10,100 6,70 22,100"/><polygon points="40,100 60,66 80,100"/><polygon points="110,100 130,64 150,100"/></g>
+  </symbol>
+  <symbol id="p-dune" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gDune)"/>
+    <circle cx="36" cy="26" r="7" fill="#fff4de"/>
+    <path d="M0,60 C30,46 60,52 92,62 C120,70 140,60 160,56 L160,100 L0,100Z" fill="#cd8a52"/>
+    <path d="M0,78 C26,62 56,70 86,80 C116,90 140,76 160,72 L160,100 L0,100Z" fill="#a9623a"/>
+    <path d="M0,92 C30,84 60,90 96,94 C124,97 144,90 160,88 L160,100 L0,100Z" fill="#7d4328"/>
+  </symbol>
+  <symbol id="p-city" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gNight)"/>
+    <g fill="#0a0f18"><rect x="6" y="52" width="14" height="48"/><rect x="22" y="38" width="12" height="62"/><rect x="38" y="58" width="16" height="42"/><rect x="58" y="30" width="14" height="70"/><rect x="76" y="48" width="18" height="52"/><rect x="98" y="40" width="12" height="60"/><rect x="114" y="60" width="16" height="40"/><rect x="134" y="44" width="14" height="56"/></g>
+    <g fill="#e9c46a" opacity=".85"><rect x="9" y="58" width="2" height="2"/><rect x="14" y="66" width="2" height="2"/><rect x="25" y="46" width="2" height="2"/><rect x="28" y="60" width="2" height="2"/><rect x="42" y="68" width="2" height="2"/><rect x="62" y="40" width="2" height="2"/><rect x="66" y="54" width="2" height="2"/><rect x="62" y="70" width="2" height="2"/><rect x="82" y="58" width="2" height="2"/><rect x="88" y="72" width="2" height="2"/><rect x="101" y="50" width="2" height="2"/><rect x="118" y="70" width="2" height="2"/><rect x="138" y="56" width="2" height="2"/><rect x="142" y="74" width="2" height="2"/></g>
+  </symbol>
+  <symbol id="p-lake" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+    <rect width="160" height="100" fill="url(#gLake)"/>
+    <polygon points="0,56 30,36 52,50 84,30 116,52 140,40 160,54 160,58 0,58" fill="#6d7f93"/>
+    <rect y="58" width="160" height="42" fill="#98adbe"/>
+    <polygon points="0,60 30,80 52,66 84,86 116,64 140,76 160,62 160,60" fill="#7e93a6" opacity=".8"/>
+    <rect x="0" y="92" width="160" height="8" fill="#6f869a"/>
+  </symbol>
+
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v6h6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"/><path d="M12 16v-4M12 8h.01" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="nav">
+      <a class="brand" href="#top" aria-label="NuViewer home">
+        <svg viewBox="52 196 976 688" fill="currentColor" aria-hidden="true"><path d="M536.933,807.191C505.234,806.694 473.95,797.381 447.181,779.602C444.399,777.754 441.688,775.83 439.051,773.835C401.73,747.353 377.544,704.903 377.544,657.053L377.544,511.947L377.108,508.071C373.104,472.499 340.699,446.136 303.334,448.053C269.336,449.797 242.04,474.401 237.397,505.773L237.397,796.309C237.397,802.384 232.247,807.309 225.893,807.309L96.902,807.309C90.548,807.309 85.397,802.384 85.397,796.309L85.397,337.69C85.397,331.615 90.548,326.69 96.902,326.69L110.657,326.69C157.27,326.69 198.005,350.75 220.02,386.589C223.428,380.857 227.558,375.535 232.163,370.577C249.216,350.911 285.86,319.976 350.593,314.524C356.698,313.916 362.82,313.642 368.93,313.697L370.815,313.725C402.281,314.361 433.334,323.748 459.907,341.398C462.69,343.246 465.4,345.17 468.037,347.165C505.358,373.647 529.544,416.096 529.544,463.947L529.544,609.053L529.98,612.928C533.984,648.5 566.39,674.863 603.754,672.947C641.119,671.03 670.388,641.503 670.388,605.725L670.388,324.69C670.388,318.615 675.539,313.69 681.893,313.69L810.884,313.69C817.237,313.69 822.388,318.615 822.388,324.69L822.388,782.719C822.388,788.794 817.237,793.719 810.884,793.719L797.128,793.719C750.389,793.719 709.559,769.529 687.587,733.528C687.501,733.676 687.414,733.823 687.328,733.97L687.536,733.951C687.536,733.951 648.641,807.309 536.926,807.309L536.933,807.191Z" transform="matrix(1.3019,0,0,1.36162,-50.9244,-223.19)"/></svg>
+        NuViewer
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="#formats">Formats</a>
+        <a href="#culling">Culling</a>
+        <a href="#more">Features</a>
+        <a href="#trust">Trust</a>
+        <a href="changelog.html">Changelog</a>
+        <a class="btn btn-primary btn-sm" href="#download">Download</a>
+      </nav>
+      <details class="menu">
+        <summary>Menu</summary>
+        <div class="menu-list">
+          <a href="#formats">Formats</a>
+          <a href="#culling">Culling</a>
+          <a href="#more">Features</a>
+          <a href="#trust">Trust</a>
+          <a href="changelog.html">Changelog</a>
+          <a href="#download">Download</a>
+        </div>
+      </details>
+    </div>
+
+    <div class="hero-grid" id="top">
+      <div>
+        <h1 class="rise" style="--i:0">A simple, fast, light image viewer for Windows</h1>
+        <p class="sub rise" style="--i:1">NuViewer is a free image and media viewer that shows your content at top speed.</p>
+        <div class="actions rise" style="--i:2">
+          <a class="btn btn-primary" href="#download">Download for Windows</a>
+          <a class="btn btn-secondary" href="#trust">Read the trust notes</a>
+        </div>
+      </div>
+
+      <div class="win rise" style="--i:3" role="img" aria-label="NuViewer showing a dusk mountain photograph with a film strip of seven pictures below it">
+        <div class="win-top">
+          <span class="name">IMG_2841.CR2</span>
+          <span class="tnum">3 / 248</span>
+          <span class="rating" aria-hidden="true">
+            <svg fill="currentColor"><use href="#i-star"/></svg>
+            <svg fill="currentColor"><use href="#i-star"/></svg>
+            <svg fill="currentColor"><use href="#i-star"/></svg>
+            <svg fill="none" style="color:var(--text-3)"><use href="#i-star"/></svg>
+            <svg fill="none" style="color:var(--text-3)"><use href="#i-star"/></svg>
+            <span class="dot dot-green" style="margin-left:8px"></span>
+          </span>
+        </div>
+        <div class="stage"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+        <div class="strip" aria-hidden="true">
+          <div class="t"><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></div>
+          <div class="t"><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg></div>
+          <div class="t on"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+          <div class="t"><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg></div>
+          <div class="t"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></div>
+          <div class="t"><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></div>
+          <div class="t"><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></div>
+        </div>
+        <div class="win-bot">
+          <span class="tnum">6000 × 4000 · opened in 58 ms</span>
+          <span class="keys"><kbd>←</kbd><kbd>→</kbd> <span>next, previous</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="stats" aria-label="Measurements">
+  <div class="wrap stats-grid">
+    <div class="stat"><div class="k">Typical photo</div><div class="v">60<small>ms</small></div><div class="c">to open, about</div></div>
+    <div class="stat"><div class="k">12 MP phone photo</div><div class="v">125<small>ms</small></div><div class="c">to open, about</div></div>
+    <div class="stat"><div class="k">Programs in the setup</div><div class="v">6<small>apps</small></div><div class="c">viewer, gallery, editor, notepad, importer, quick preview</div></div>
+    <div class="stat"><div class="k">Network code</div><div class="v">0<small>lines</small></div><div class="c">checked by its own tests</div></div>
+  </div>
+</section>
+
+<section class="block" id="programs">
+  <div class="wrap">
+    <div class="eyebrow">Programs</div>
+    <h2>Light but powerful</h2>
+    <p class="lead">Ten things NuViewer does well, from six small programs that each start fast.</p>
+
+    <div class="cards">
+      <article class="card c7">
+        <div class="card-k">NuViewer</div>
+        <h3>Quick viewer</h3>
+        <div class="card-fig tnum">60<small>ms</small></div>
+        <p>Opens a typical photo in about 60 ms and a 12 MP phone photo in about 125 ms. The neighbours are decoded ahead of time, so flipping to the next picture takes a frame. Shrinking to fit stays sharp, because it resamples in linear light.</p>
+        <div class="mock mock-lg viewer" aria-hidden="true">
+          <div class="v-photo"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+          <span class="v-badge mono tnum">58 ms</span>
+          <div class="v-strip">
+            <i><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></i>
+            <i><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg></i>
+            <i class="on"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></i>
+            <i><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg></i>
+            <i><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></i>
+            <i><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></i>
+            <i><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></i>
+          </div>
+        </div>
+      </article>
+      <article class="card c5">
+        <div class="card-k">Camera RAW</div>
+        <h3>RAW, developed from real RAW</h3>
+        <p>The picture is made from the sensor data: black and white level, the as-shot white balance and the camera's own colour matrix, with nothing added. The embedded preview is an option and the fallback. CR2, CR3, NEF, ARW, RAF, DNG and more.</p>
+        <div class="mock mock-lg pad" aria-hidden="true">
+          <div class="seg"><span>Camera look</span><span class="on">Sensor data</span></div>
+          <dl class="kv">
+            <div><dt>White balance</dt><dd class="mono">As shot, 5230 K</dd></div>
+            <div><dt>Tint</dt><dd class="mono">+4</dd></div>
+            <div><dt>Colour matrix</dt><dd class="mono">The camera's own</dd></div>
+            <div><dt>Added</dt><dd class="mono">Nothing</dd></div>
+          </dl>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">Colour</div>
+        <h3>ICC colour correction</h3>
+        <p>Embedded ICC profiles are converted to the output you choose: sRGB, this PC's display profile or any .icc file. You decide what a picture without a profile is. CMYK goes through its own profile.</p>
+        <div class="mock mock-md pad" aria-hidden="true">
+          <div class="m-h">Output profile</div>
+          <ul class="radio"><li class="on">sRGB</li><li>This PC's display</li><li>Choose an .icc file</li></ul>
+          <div class="m-h">A picture without a profile is</div>
+          <div class="seg"><span class="on">sRGB</span><span>Display P3</span><span>Adobe RGB</span></div>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">NuEditor</div>
+        <h3>A powerful, useful editor</h3>
+        <p>Edits are kept beside the file and the original is never rewritten. Hue curves and a colour warper work in OKLCH, any slider takes a typed number, and an animated GIF is edited as a whole.</p>
+        <div class="mock mock-md pad sliders" aria-hidden="true">
+          <div class="sl"><div class="sl-h"><span>Temperature</span><span class="mono">5230 K</span></div><div class="sl-t"><i style="width:58%"></i><b style="left:58%"></b></div></div>
+          <div class="sl"><div class="sl-h"><span>Exposure</span><span class="mono">+0.35</span></div><div class="sl-t"><i style="width:57%"></i><b style="left:57%"></b></div></div>
+          <div class="sl"><div class="sl-h"><span>Vibrance</span><span class="mono">+12</span></div><div class="sl-t"><i style="width:56%"></i><b style="left:56%"></b></div></div>
+          <div class="sl"><div class="sl-h"><span>Saturation</span><span class="mono">0</span></div><div class="sl-t"><i style="width:50%"></i><b style="left:50%"></b></div></div>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">Games and 3D</div>
+        <h3>Game assets and 3D</h3>
+        <p>TGA, DDS, EXR, Unity bundles, and Spine and Live2D players. STL, OBJ, PLY, glTF and FBX are drawn live on the GPU, with textures, bones and a support preview for printing.</p>
+        <div class="mock mock-md mesh" aria-hidden="true">
+          <svg viewBox="0 0 160 120" preserveAspectRatio="xMidYMid meet">
+            <ellipse cx="80" cy="104" rx="46" ry="8" fill="#000" opacity=".35"/>
+            <g stroke="rgba(240,240,240,.22)" stroke-width=".75" stroke-linejoin="round">
+              <polygon points="80,62 80,16 122,38" fill="#3b3e44"/>
+              <polygon points="80,62 122,38 122,86" fill="#2e3136"/>
+              <polygon points="80,62 122,86 80,108" fill="#25272b"/>
+              <polygon points="80,62 80,108 38,86" fill="#33363b"/>
+              <polygon points="80,62 38,86 38,38" fill="#454950"/>
+              <polygon points="80,62 38,38 80,16" fill="#5a5f67"/>
+            </g>
+          </svg>
+          <span class="m-keys mono"><kbd>drag</kbd> turn <kbd>F</kbd> reset</span>
+        </div>
+      </article>
+      <article class="card c5">
+        <div class="card-k">Video and sound</div>
+        <h3>Movie browser</h3>
+        <p>Video and sound play in the viewer and preview in the gallery, with frame stepping and Save this frame. HDR10 and HLG are tone-mapped. What Windows cannot play goes through ffmpeg, if you have it installed.</p>
+        <div class="mock mock-lg player" aria-hidden="true">
+          <div class="v-photo"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></div>
+          <div class="p-bar">
+            <svg class="play" viewBox="0 0 12 12"><path d="M3 1.5v9l7.5-4.5z" fill="currentColor"/></svg>
+            <div class="sl-t grow"><i style="width:38%"></i><b style="left:38%"></b></div>
+            <span class="mono tnum">01:24 / 03:42</span>
+            <span class="mono">1x</span>
+          </div>
+        </div>
+      </article>
+      <article class="card c7">
+        <div class="card-k">Read mode</div>
+        <h3>Made for comic lovers</h3>
+        <p>Press <kbd>B</kbd> for two pages side by side as one picture, so zoom and pan work on the pair. <kbd>Ctrl</kbd><kbd>B</kbd> switches to right to left, and <kbd>Shift</kbd><kbd>B</kbd> sets where the pairs start. A wide scan that is already a spread stands alone. Opens cbz.</p>
+        <div class="mock mock-lg comic" aria-hidden="true">
+          <kbd class="c-key">B</kbd>
+          <div class="pg"><i class="pn w g1"></i><i class="pn g2"></i><i class="pn g1"></i><i class="pn w g2"></i></div>
+          <div class="pg"><i class="pn g2"></i><i class="pn g1"></i><i class="pn w g1"></i><i class="pn g1"></i><i class="pn g2"></i></div>
+          <span class="c-pages mono tnum">Pages 2 and 3 of 48</span>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">Convert</div>
+        <h3>Everything to JPG</h3>
+        <p>Convert to JPEG or PNG in one click, for many files at once in NuGallery and from Explorer's right-click menu. JPEG is quality 100 with the EXIF kept.</p>
+        <div class="mock mock-md pad" aria-hidden="true">
+          <ul class="ctx">
+            <li class="on"><span>Convert to JPEG</span><span class="mono">Ctrl+Alt+J</span></li>
+            <li><span>Convert to PNG</span><span class="mono">Ctrl+Alt+P</span></li>
+            <li><span>Convert to WebP</span></li>
+            <li><span>Convert to BMP</span></li>
+            <li><span>Resized JPEG</span></li>
+          </ul>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">Slideshow</div>
+        <h3>Slideshow</h3>
+        <p>Press <kbd>F8</kbd> in the gallery. It walks the same list as the arrow keys and the film strip, and in read mode it moves a whole spread at a time.</p>
+        <div class="mock mock-md player" aria-hidden="true">
+          <div class="v-photo"><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></div>
+          <div class="p-bar">
+            <svg class="play" viewBox="0 0 12 12"><path d="M2 1.5h3v9H2zM7 1.5h3v9H7z" fill="currentColor"/></svg>
+            <div class="sl-t grow"><i style="width:33%"></i><b style="left:33%"></b></div>
+            <span class="mono tnum">4 / 12</span>
+          </div>
+        </div>
+      </article>
+      <article class="card c4">
+        <div class="card-k">360</div>
+        <h3>360 ready</h3>
+        <p>Press <kbd>Shift</kbd><kbd>P</kbd> on a picture twice as wide as it is tall, then drag to look around and use the wheel to zoom.</p>
+        <div class="mock mock-md pano" aria-hidden="true">
+          <svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg>
+          <span class="pano-frame"></span>
+          <span class="m-keys mono">2:1 picture, 360 view</span>
+        </div>
+      </article>
+    </div>
+
+    <div class="soon">
+      <div class="soon-head">
+        <h3>Coming soon</h3>
+        <p>What is being worked on next. None of this is in the current version.</p>
+      </div>
+      <div class="soon-grid">
+        <div class="soon-item"><div class="soon-name">Slideshow maker</div><p>Turn the pictures you select into an animation or slideshow, saved as WebM or MP4.</p>
+          <div class="mock mock-sm pad" aria-hidden="true">
+            <div class="mini-strip">
+              <i><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></i>
+            </div>
+            <div class="seg"><span>WebM</span><span class="on">MP4</span></div>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">EXIF editor</div><p>Read and edit the EXIF metadata of a picture.</p>
+          <div class="mock mock-sm pad" aria-hidden="true">
+            <div class="fld"><span>Taken</span><span class="mono">2026-11-24 17:42</span></div>
+            <div class="fld"><span>Lens</span><span class="mono">24 to 70 mm f/2.8</span></div>
+            <div class="fld edit"><span>Artist</span><span class="mono">Your name<i class="caret"></i></span></div>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Fisheye correction</div><p>Fix and adjust pictures taken through a fisheye lens.</p>
+          <div class="mock mock-sm fish" aria-hidden="true">
+            <figure>
+              <svg viewBox="0 0 100 72"><g fill="none" stroke="rgba(240,240,240,.5)" stroke-width="1"><path d="M0 12Q50 -2 100 12"/><path d="M0 26Q50 20 100 26"/><path d="M0 36H100"/><path d="M0 46Q50 52 100 46"/><path d="M0 60Q50 74 100 60"/><path d="M20 0Q10 36 20 72"/><path d="M38 0Q34 36 38 72"/><path d="M50 0V72"/><path d="M62 0Q66 36 62 72"/><path d="M80 0Q90 36 80 72"/></g></svg>
+              <figcaption class="mono">Before</figcaption>
+            </figure>
+            <figure>
+              <svg viewBox="0 0 100 72"><g fill="none" stroke="rgba(240,240,240,.5)" stroke-width="1"><path d="M0 12H100"/><path d="M0 24H100"/><path d="M0 36H100"/><path d="M0 48H100"/><path d="M0 60H100"/><path d="M20 0V72"/><path d="M40 0V72"/><path d="M60 0V72"/><path d="M80 0V72"/></g></svg>
+              <figcaption class="mono">After</figcaption>
+            </figure>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Panorama maker</div><p>Stitch a panorama from the pictures you select.</p>
+          <div class="mock mock-sm pano-m" aria-hidden="true">
+            <div class="pm-row">
+              <i><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></i>
+              <i><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></i>
+            </div>
+            <span class="m-keys mono">3 pictures, 1 panorama</span>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Frame to frame</div><p>Rest the pointer on a movie to preview that exact frame.</p>
+          <div class="mock mock-sm hover-fr" aria-hidden="true">
+            <div class="tip"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></div>
+            <span class="tip-t mono tnum">00:42.08</span>
+            <div class="sl-t"><i style="width:36%"></i><b style="left:36%"></b></div>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Red recovery</div><p>Bring back pictures where the red is pushed too far.</p>
+          <div class="mock mock-sm ba" aria-hidden="true">
+            <svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg>
+            <svg class="ph ba-over"><use href="#p-dune" width="100%" height="100%"/></svg>
+            <span class="ba-line"></span>
+            <span class="ba-l mono">Before</span><span class="ba-r mono">After</span>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Precise colour</div><p>Calibrate live with a Spyder or X-Rite colorimeter.</p>
+          <div class="mock mock-sm pad" aria-hidden="true">
+            <div class="cal">
+              <span class="mono">Target</span>
+              <div class="sw"><i style="background:#735244"></i><i style="background:#c29682"></i><i style="background:#627a9d"></i><i style="background:#576c43"></i><i style="background:#d67e2c"></i><i style="background:#af363c"></i></div>
+              <span class="mono">Screen</span>
+              <div class="sw"><i style="background:#6e5247"></i><i style="background:#bf9784"></i><i style="background:#647c9b"></i><i style="background:#5a6c46"></i><i style="background:#d37f31"></i><i style="background:#ab3a3f"></i></div>
+            </div>
+            <div class="m-h mono">Patch 12 of 24</div>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Auto colour correction</div><p>Find the colour checker in a picture and adjust the RAW so the colours come out accurate.</p>
+          <div class="mock mock-sm chart" aria-hidden="true">
+            <div class="chart-grid">
+              <i style="background:#735244"></i><i style="background:#c29682"></i><i style="background:#627a9d"></i><i style="background:#576c43"></i><i style="background:#8580b1"></i><i style="background:#67bdaa"></i>
+              <i style="background:#d67e2c"></i><i style="background:#505ba6"></i><i style="background:#c15a63"></i><i style="background:#5e3c6c"></i><i style="background:#9dbc40"></i><i style="background:#e0a32e"></i>
+              <i style="background:#383d96"></i><i style="background:#469449"></i><i style="background:#af363c"></i><i style="background:#e7c71f"></i><i style="background:#bb5695"></i><i style="background:#0885a1"></i>
+              <i style="background:#f3f3f2"></i><i style="background:#c8c8c8"></i><i style="background:#a0a0a0"></i><i style="background:#7a7a79"></i><i style="background:#555555"></i><i style="background:#343434"></i>
+            </div>
+            <span class="m-keys mono">Colour checker found</span>
+          </div></div>
+        <div class="soon-item"><div class="soon-name">Trim everything</div><p>Trim the start and end of video and sound.</p>
+          <div class="mock mock-sm trim" aria-hidden="true">
+            <svg viewBox="0 0 160 60" preserveAspectRatio="none"><path d="M3 24V36 M7.5 20V40 M12 16V44 M16.5 21V39 M21 14V46 M25.5 8V52 M30 12V48 M34.5 18V42 M39 22V38 M43.5 16V44 M48 10V50 M52.5 4V56 M57 8V52 M61.5 14V46 M66 20V40 M70.5 24V36 M75 18V42 M79.5 12V48 M84 6V54 M88.5 10V50 M93 16V44 M97.5 21V39 M102 15V45 M106.5 9V51 M111 13V47 M115.5 19V41 M120 23V37 M124.5 18V42 M129 12V48 M133.5 16V44 M138 21V39 M142.5 24V36 M147 25V35 M151.5 27V33" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+            <span class="trim-sel"><b></b><b></b></span>
+            <span class="m-keys mono tnum">00:12 to 01:48</span>
+          </div></div>
+      </div>
+    </div>
+
+    <p class="setup-line"><span>In the setup</span> NuViewer, NuGallery, NuEditor, NuNote, NuImporter and NuQuick</p>
+  </div>
+</section>
+
+<section class="block screens" id="screens">
+  <div class="wrap">
+    <div class="eyebrow">Screens</div>
+    <h2>Your pictures first, the interface second</h2>
+    <p class="lead">The programs are dark by default, in the Nu Dark skin. In NuGallery the panels stay hidden until the pointer rests on an edge.</p>
+
+    <div class="shots">
+      <figure class="shot">
+        <div class="app" role="img" aria-label="NuGallery showing a folder of twelve photographs with a details panel on the right">
+          <div class="app-bar">
+            <span class="nav-btns mono">‹ ›</span>
+            <span class="addr mono">D:\Photos\2026-11\Coast</span>
+            <span class="app-bar-r mono">Name ↑ · 12 items</span>
+          </div>
+          <div class="gal-body">
+            <div class="tree" aria-hidden="true">
+              <div class="tr">Photos</div>
+              <div class="tr l2">2026-11</div>
+              <div class="tr l3 on">Coast</div>
+              <div class="tr l3">Desert trip</div>
+              <div class="tr l3">City nights</div>
+              <div class="tr l2">2026-10</div>
+              <div class="tr l2">2026-09</div>
+            </div>
+            <div class="gal-grid" aria-hidden="true">
+              <div class="tile"><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">4</span></span></div>
+              <div class="tile sel"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">3</span><span class="dot dot-green"></span></span></div>
+              <div class="tile"><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">2</span></span></div>
+              <div class="tile"><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">5</span><span class="dot dot-red"></span></span></div>
+              <div class="tile"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">4</span><span class="dot dot-blue"></span></span></div>
+              <div class="tile"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg></div>
+              <div class="tile"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg></div>
+            </div>
+            <div class="detail" aria-hidden="true">
+              <div class="d-pic"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+              <div class="d-name mono">IMG_2841.CR2</div>
+              <svg class="hist" viewBox="0 0 160 40" preserveAspectRatio="none"><path d="M0 40 L0 34 C10 30 18 20 28 22 C40 24 48 10 60 12 C74 14 80 26 92 20 C104 14 112 6 124 14 C136 22 146 30 160 36 L160 40Z" fill="#9aa0a6" opacity=".55"/></svg>
+              <dl class="d-rows">
+                <div><dt>Size</dt><dd class="mono">6000 × 4000</dd></div>
+                <div><dt>File</dt><dd class="mono">31.2 MB</dd></div>
+                <div><dt>Exposure</dt><dd class="mono">1/250 f/8</dd></div>
+                <div><dt>ISO</dt><dd class="mono">100</dd></div>
+                <div><dt>Focal</dt><dd class="mono">24 mm</dd></div>
+              </dl>
+            </div>
+          </div>
+        </div>
+        <figcaption class="cap"><b>NuGallery</b> Folder tree, thumbnails with ratings and labels, and a details panel</figcaption>
+      </figure>
+
+      <figure class="shot">
+        <div class="app" role="img" aria-label="NuEditor showing a RAW photograph with sliders for temperature, tint, exposure and saturation">
+          <div class="app-bar">
+            <span class="addr mono">IMG_2841.CR2</span>
+            <span class="app-bar-r mono">From sensor data</span>
+          </div>
+          <div class="ed-body">
+            <div class="ed-pic"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg></div>
+            <div class="ed-panel" aria-hidden="true">
+              <div class="sl"><div class="sl-h"><span>Temperature</span><span class="mono">5230 K</span></div><div class="sl-t"><i style="width:58%"></i><b style="left:58%"></b></div></div>
+              <div class="sl"><div class="sl-h"><span>Tint</span><span class="mono">+4</span></div><div class="sl-t"><i style="width:52%"></i><b style="left:52%"></b></div></div>
+              <div class="sl"><div class="sl-h"><span>Exposure</span><span class="mono">+0.35</span></div><div class="sl-t"><i style="width:57%"></i><b style="left:57%"></b></div></div>
+              <div class="sl"><div class="sl-h"><span>Vibrance</span><span class="mono">+12</span></div><div class="sl-t"><i style="width:56%"></i><b style="left:56%"></b></div></div>
+              <div class="sl"><div class="sl-h"><span>Saturation</span><span class="mono">0</span></div><div class="sl-t"><i style="width:50%"></i><b style="left:50%"></b></div></div>
+              <div class="sl-sec">Hue curves</div>
+              <svg class="curve" viewBox="0 0 160 56" preserveAspectRatio="none"><path d="M0 28 L160 28" stroke="rgba(240,240,240,.14)" fill="none"/><path d="M0 30 C24 30 32 18 56 18 C84 18 92 40 116 38 C136 36 148 28 160 28" stroke="#3d8bff" stroke-width="1.5" fill="none"/><circle cx="56" cy="18" r="3" fill="#3d8bff"/><circle cx="116" cy="38" r="3" fill="#3d8bff"/></svg>
+            </div>
+          </div>
+        </div>
+        <figcaption class="cap"><b>NuEditor</b> Edits are kept beside the file, and the sliders show the camera's own values</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="formats">
+  <div class="wrap split">
+    <div>
+      <div class="eyebrow">Formats</div>
+      <h2>Supports more than 300 formats</h2>
+      <p class="lead">NuViewer supports more than 300 file formats, and of course that includes the popular ones: JPEG, PNG, GIF, WebP, HEIC, PDF and camera RAW. The rarer ones, like TGA, DDS, EXR, PSD and GLB, open the same way.</p>
+      <p class="fmt-note">A few formats need an add-on. The full list says which.</p>
+      <a class="btn btn-secondary" style="margin-top:32px" href="formats.html">See all 362 formats</a>
+    </div>
+    <dl class="fmt">
+      <div class="fmt-row"><dt>Photos</dt><dd><span>JPEG</span><span>PNG</span><span>GIF</span><span>WebP</span><span>JPEG XL</span><span>JPEG 2000</span><span>PSD</span><span>PSB</span><span>AVIF</span><span>HEIC</span><span>TIFF</span><span class="more">camera RAW</span></dd></div>
+      <div class="fmt-row"><dt>Game and render</dt><dd><span>TGA</span><span>DDS</span><span>HDR</span><span>EXR</span><span>QOI</span><span>PNM</span></dd></div>
+      <div class="fmt-row"><dt>Documents</dt><dd><span>PDF</span><span>AI</span></dd></div>
+      <div class="fmt-row"><dt>Vector</dt><dd><span>SVG</span><span>EMF</span><span>WMF</span><span>EPS</span></dd></div>
+      <div class="fmt-row"><dt>3D models</dt><dd><span>STL</span><span>OBJ</span><span>PLY</span><span>glTF</span><span>GLB</span><span>FBX</span></dd></div>
+      <div class="fmt-row"><dt>Comics</dt><dd><span>cbz</span></dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="block cull" id="culling">
+  <div class="wrap split rev">
+    <div class="board" role="img" aria-label="Six photographs with star ratings and colour labels, one selected and one rejected">
+      <div class="board-grid">
+        <div class="tile"><svg class="ph"><use href="#p-sea" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">4</span><span class="dot dot-blue"></span></span></div>
+        <div class="tile sel"><svg class="ph"><use href="#p-dusk" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">3</span><span class="dot dot-green"></span></span></div>
+        <div class="tile"><svg class="ph"><use href="#p-forest" width="100%" height="100%"/></svg><span class="tag muted">not rated</span></div>
+        <div class="tile rej"><svg class="ph"><use href="#p-city" width="100%" height="100%"/></svg><span class="tag muted">rejected</span></div>
+        <div class="tile"><svg class="ph"><use href="#p-dune" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">5</span><span class="dot dot-red"></span></span></div>
+        <div class="tile"><svg class="ph"><use href="#p-lake" width="100%" height="100%"/></svg><span class="tag"><svg fill="currentColor"><use href="#i-star"/></svg><span class="mono" style="font-size:12px">2</span></span></div>
+      </div>
+      <div class="keys-row">
+        <div class="key-item"><span class="caps"><kbd>Shift</kbd><kbd>1</kbd><span>…</span><kbd>5</kbd></span>Stars</div>
+        <div class="key-item"><span class="caps"><kbd>Shift</kbd><kbd>6</kbd><span>…</span><kbd>9</kbd></span>Colour labels</div>
+        <div class="key-item"><span class="caps"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>X</kbd></span>Reject</div>
+      </div>
+    </div>
+    <div>
+      <div class="eyebrow">Culling</div>
+      <h2>Rate and label photos without leaving the viewer</h2>
+      <p class="lead">Every rating is written at once into an XMP sidecar, in the fields that Bridge, Lightroom, darktable and XnView already read. The picture itself is never touched.</p>
+      <ul class="facts">
+        <li>An existing sidecar is updated in place and everything else in it is kept byte for byte</li>
+        <li>RAW and JPG of one shot are two pictures, or one with <kbd>Shift</kbd> <kbd>Q</kbd>, and a rating goes to both</li>
+        <li>Works in the viewer, in NuGallery and in the right-click menu</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="more">
+  <div class="wrap more-grid">
+    <div>
+      <div class="eyebrow">Features</div>
+      <h2>Small, and still complete</h2>
+      <p class="lead">A gallery, a quick preview in Explorer, reading modes and printing, all in the same few programs.</p>
+    </div>
+    <div class="rows">
+      <div class="row"><div class="l">Sharp when shrunk</div><div class="d">Mipmaps and bicubic resampling in linear light, so a big picture fitted to the screen stays sharp. EXIF rotation is done by the GPU.</div></div>
+      <div class="row"><div class="l">NuGallery</div><div class="d">A folder browser with cached thumbnails, an EXIF panel, a slideshow and basic file management. Folders show a cover.</div></div>
+      <div class="row"><div class="l">Space preview</div><div class="d">NuQuick shows the picture selected in Explorer when you press <kbd>Space</kbd>, like Quick Look on a Mac. It never takes the focus.</div></div>
+      <div class="row"><div class="l">Read mode</div><div class="d">Press <kbd>B</kbd> for two pages as one picture, <kbd>Ctrl</kbd><kbd>B</kbd> for right to left books.</div></div>
+      <div class="row"><div class="l">Colour managed</div><div class="d">Embedded ICC profiles are converted to the output profile you choose. CMYK pictures are converted too.</div></div>
+      <div class="row"><div class="l">3D, video and sound</div><div class="d">STL, OBJ, PLY, glTF and FBX are drawn live on the GPU. Video and sound play in the viewer with the same bar as GIF and slideshows.</div></div>
+      <div class="row"><div class="l">NuEditor</div><div class="d">Edits are kept beside the file and the original is never rewritten. A RAW opens from its sensor data, with the camera's own white balance in the sliders. Hue curves and a colour warper work in OKLCH.</div></div>
+      <div class="row"><div class="l">Layers and animation</div><div class="d">A layer panel for PSD, XCF and OpenRaster with opacity sliders. Spine 3.8 to 4.3 skeletons play on the GPU, and Live2D models play with Live2D's own Core.</div></div>
+      <div class="row"><div class="l">Skins</div><div class="d">Eleven colour skins for the viewer, gallery and editor, from Nu Dark to Jet Black. Press <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>K</kbd> for the next one.</div></div>
+      <div class="row"><div class="l">Plug-ins</div><div class="d">Add a picture format or a right-click command. Plug-ins are separate programs and can only use files inside their own folder.</div></div>
+    </div>
+  </div>
+</section>
+
+<section class="block trust" id="trust">
+  <div class="wrap split">
+    <div>
+      <div class="eyebrow">Trust</div>
+      <h2>No network code at all</h2>
+      <p class="lead">NuViewer opens pictures and nothing else. Its own tests check that it contains no network code, and the notes below say plainly what is not done yet.</p>
+    </div>
+    <div class="checks">
+      <div class="check"><svg fill="none"><use href="#i-lock"/></svg><div><div class="h">Never rewrites a picture behind your back</div><div class="p">Ratings go to sidecar files. The picture is left as it is.</div></div></div>
+      <div class="check"><svg fill="none"><use href="#i-file"/></svg><div><div class="h">Every file it writes is listed</div><div class="p">The full list is in <code>docs/TRUST.md</code>.</div></div></div>
+      <div class="check"><svg fill="none"><use href="#i-hash"/></svg><div><div class="h">Check the download</div><div class="p">Compare it against its SHA-256. <code>docs/TRUST.md</code> explains how.</div></div></div>
+      <div class="check"><svg fill="none"><use href="#i-info"/></svg><div><div class="h">Not code-signed yet</div><div class="p">Windows may warn you when you first run the installer.</div></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="dl" id="download">
+  <div class="wrap">
+    <div class="dl-box">
+      <div>
+        <div class="eyebrow">Download</div>
+        <h2>Get NuViewer for Windows</h2>
+        <div class="dl-meta"><span>Version 0.9.0-alpha1, 5 December 2026</span><span>Per-user installer or portable zip</span><span>No administrator rights</span><span>MIT licence</span><span><a href="changelog.html" style="color:var(--accent)">What changed</a></span></div>
+        <p class="lead" style="margin-top:14px">This is an alpha build: the fixes below are in, but it has not been through a wide beta. Every download has a SHA-256 sum in <code>SHA256SUMS.txt</code> beside it; compare it with <code>Get-FileHash</code>, or paste the sum into <a href="https://www.virustotal.com/gui/home/search" rel="noopener">VirusTotal</a>. The source and these notes are the proof until there is a signing certificate.</p>
+        <ul class="dl-known">
+          <li><b>Not code-signed.</b> There is no signing certificate yet, so Windows SmartScreen may say "unknown publisher" on the first start.</li>
+          <li><b>HDR has not been tried on a real HDR screen.</b> The scRGB output path has unit tests, but only a standard screen has run it.</li>
+          <li><b>Live2D needs Live2D's Cubism Core DLL</b>, which you download yourself; it was tested with a mock Core only.</li>
+          <li><b>HEIC needs Microsoft's HEVC Video Extensions</b> from the Store. Without it those files are listed but cannot be decoded.</li>
+          <li><b>Six interface languages are prepared but hidden</b> until their translations are complete: Chinese (Simplified), Spanish, Japanese, German, French and Portuguese (Brazil). English and Thai are finished.</li>
+        </ul>
+      </div>
+      <div class="dl-actions">
+        <a class="btn btn-primary" href="https://nuviewer.noobcyborg.com">Download for Windows</a>
+        <a class="btn btn-secondary" href="https://discord.com/channels/1572474506872750212/1572474507363491842">Support and feedback</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot">
+    <span>NuViewer, MIT licence</span>
+    <nav aria-label="Footer">
+      <a href="https://nuviewer.noobcyborg.com">nuviewer.noobcyborg.com</a>
+      <a href="#trust">Trust</a>
+      <a href="formats.html">Formats</a>
+      <a href="changelog.html">Changelog</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

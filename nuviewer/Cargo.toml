@@ -1,0 +1,30 @@
+[package]
+name = "nuviewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nv-anim = { path = "../crates/nv-anim" }
+nv-core = { path = "../crates/nv-core" }
+nv-codecs = { path = "../crates/nv-codecs" }
+nv-render = { path = "../crates/nv-render" }
+nv-win = { path = "../crates/nv-win" }
+nv-text = { path = "../crates/nv-text" }
+nv-editor = { path = "../crates/nv-editor" }
+nv-media = { path = "../crates/nv-media" }
+
+# NuTasks (`src/tasks`): the tray icon, keeping the PC awake and running at a lower priority.
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]

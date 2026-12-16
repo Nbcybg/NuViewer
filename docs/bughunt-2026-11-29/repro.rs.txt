@@ -1,0 +1,84 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+fn fresh(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("work").join(name);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A: the backup of a photo that is more than 7 days old, then the clean-up every program runs at start.
+fn backups() {
+    let d = fresh("backup");
+    let photo = d.join("old_photo.jpg");
+    fs::write(&photo, b"the original").unwrap();
+    let month_ago = SystemTime::now() - Duration::from_secs(30 * 86_400);
+    fs::OpenOptions::new().write(true).open(&photo).unwrap().set_modified(month_ago).unwrap();
+    let backup = nv_editor::save::backup_copy(&photo, &d.join("undo")).unwrap();
+    let age = SystemTime::now().duration_since(fs::metadata(&backup).unwrap().modified().unwrap()).unwrap();
+    println!("A: backup made just now has a modified time {} days old", age.as_secs() / 86_400);
+    nv_editor::save::prune_backups(&d.join("undo"), Duration::from_secs(7 * 24 * 3600));
+    println!("A: after the 7-day clean-up the backup exists: {}", backup.exists());
+}
+
+/// B: a request arrives while the queue file can't be written (full disk and the like).
+fn queue() {
+    use nv_core::jobs::{self, Queue, Task};
+    let d = fresh("queue");
+    fs::create_dir_all(d.join("queue.txt").join("in_the_way")).unwrap(); // the list can't be replaced
+    jobs::post(&d, &Task::Quick(Default::default()), &[PathBuf::from("one.jpg")]).unwrap();
+    let mut q = Queue::default();
+    for _ in 0..5 {
+        jobs::take_requests(&d, &mut q);
+    }
+    println!("B: 1 picture requested; after 5 ticks the queue holds {} batches / {} pictures", q.batches.len(), q.counts().total());
+}
+
+/// C: what the viewer's Ctrl+Z of a rename does when a new file has taken the old name since.
+fn undo_rename() {
+    let d = fresh("undo");
+    let (old, new) = (d.join("a.jpg"), d.join("b.jpg"));
+    fs::write(&old, b"first picture").unwrap();
+    nv_core::fileops::rename_file(&old, "b.jpg").unwrap();
+    fs::write(&old, b"SECOND picture, made later").unwrap();
+    let r = fs::rename(&new, &old); // nuviewer/src/ops.rs, UndoOp::Moved, same folder
+    println!("C: undo result ok={}, a.jpg now holds {:?}, files left: {}", r.is_ok(), String::from_utf8_lossy(&fs::read(&old).unwrap()), fs::read_dir(&d).unwrap().count());
+}
+
+/// D: a rating given to a picture whose sidecar (from another program) is saved as UTF-16.
+fn xmp_utf16() {
+    let d = fresh("xmp");
+    let pic = d.join("shot.cr3");
+    fs::write(&pic, b"raw").unwrap();
+    let theirs = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF><rdf:Description crs:Exposure=\"+1.35\" xmp:Rating=\"1\"/></rdf:RDF></x:xmpmeta>";
+    let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(theirs.encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+    fs::write(d.join("shot.xmp"), bytes).unwrap();
+    let side = nv_core::xmp::write(&pic, &nv_core::xmp::Meta { stars: 3, rejected: false, label: None }).unwrap();
+    let after = String::from_utf8_lossy(&fs::read(&side).unwrap()).into_owned();
+    println!("D: after rating, the other program's develop setting is still in the sidecar: {}", after.contains("crs:Exposure"));
+}
+
+#[path = "R:/Coding/NuViewer-main/nunote/src/textfile.rs"]
+#[allow(dead_code)]
+mod textfile;
+
+/// E: a Thai text file in the Thai Windows code page (874), opened in NuNote, then one Thai word added.
+fn thai_text() {
+    let cp874: [u8; 3] = [0xE4, 0xB7, 0xC2]; // "ไทย"
+    let l = textfile::decode(&cp874).unwrap();
+    println!("E: NuNote shows {:?} for the CP874 bytes of \"\u{0e44}\u{0e17}\u{0e22}\"", l.text);
+    let edited = format!("{} \u{0e43}\u{0e2b}\u{0e21}\u{0e48}", l.text);
+    println!("E: saving as ANSI: {:?}", textfile::encode(&edited, l.encoding, l.line_end).err());
+    let utf8 = textfile::encode(&edited, textfile::Encoding::Utf8, l.line_end).unwrap();
+    println!("E: after \"Save as UTF-8 instead?\" = Yes the file reads {:?}", String::from_utf8(utf8).unwrap());
+}
+
+fn main() {
+    xmp_utf16();
+    thai_text();
+    backups();
+    queue();
+    undo_rename();
+}
