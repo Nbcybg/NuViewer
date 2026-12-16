@@ -2,7 +2,7 @@
 
 Notable changes to NuViewer, newest first. Details and measurements for each round of work are in `HANDOFF.md`.
 
-## Unreleased
+## 0.10.0-alpha1 - 2026-12-17
 
 ### Added
 - **NuGallery batch convert grew up (phase 1).** The convert dialog now writes AVIF, JPEG XL and lossy WebP through your own ffmpeg (the entries stay disabled with an explanation when ffmpeg is not installed; the seven built-in formats need nothing), keeps transparency instead of flattening it silently (a format that cannot store alpha falls back to PNG with a note, or flattens on white/black when you ask), downscales by percent / long edge / width / height (never up), and can write a complete log of the run (`%LOCALAPPDATA%\NuViewer\logs`) and shut down, restart or sleep the PC when the batch is done — with a countdown you can cancel, and only running when nothing failed unless you ticked otherwise. One-click presets keep their old behaviour. Batches run in NuTasks in the background (they survive closing the gallery and resume after a restart).
@@ -33,6 +33,7 @@ Notable changes to NuViewer, newest first. Details and measurements for each rou
 - **Thai is complete again.** The 13 keys Session 32–35 added (range markings, the colour checker, the fisheye-gate messages) and the new Session 36 keys are in `th.txt`; the audit row is `th 1463/1463 100.0%`.
 - **NuGallery can take back a burn-in.** The right-click menu has **Undo edit** (enabled when the focused picture has an entry in the shared edit journal), and Ctrl+Z falls back to that journal when the gallery's own undo list is empty. The original is put back, the thumbnail is made again without the edits, and the selection stays on the picture. One picture per press, as the journal is per picture.
 - **Copy picture copies the edited pixels.** In NuViewer and NuGallery, Ctrl+C / "Copy picture" now applies the picture's NuEditor pair file to the pixels, so pasting into Paint or a chat gives the picture as it is shown, not the version before the edits. The *file* on the clipboard is still the original on disk (nothing is burned in), the display setting still decides, and a missing or broken pair file falls back to the plain picture.
+- **The shared edit journal is safe to rewrite.** The burn-in journal (NuEditor / the viewer / NuGallery undo) is now rewritten under a lock and atomically, so a line another program appends at the same moment is never lost, and a crash can't leave it half-written. A journal line also records the burned-in picture's size and modified time: restoring refuses to put the old original over a picture that changed since (the entry stays, ready for another try), while a deleted picture is restored as before. Lines written by older versions still work.
 
 ## 0.9.0-alpha1 - 2026-12-05
 
