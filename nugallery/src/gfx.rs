@@ -54,6 +54,11 @@ pub mod pal {
     pub fn star() -> u32 {
         current().star
     }
+    /// The background of a floating box over the items (toast, hover hint, help): the skin's panel, so a light skin
+    /// gets a light box with dark text instead of dark text on a near-black box.
+    pub fn overlay() -> u32 {
+        current().panel
+    }
 }
 
 /// Text rendering state: which cached bitmaps were used this frame (the rest are dropped at the end of the frame),
@@ -273,5 +278,22 @@ mod tests {
         let r = [10.0, 10.0, 20.0, 20.0];
         assert!(contains(r, 10.0, 10.0) && contains(r, 19.9, 19.9));
         assert!(!contains(r, 20.0, 15.0) && !contains(r, 15.0, 20.0) && !contains(r, 9.9, 15.0));
+    }
+
+    #[test]
+    fn floating_boxes_and_toolbar_labels_read_in_every_skin() {
+        use nv_text::skin::{contrast, SKINS};
+        for s in SKINS {
+            let c = contrast(s.text, s.panel);
+            assert!(c >= 4.5, "{}: text on a floating box has contrast {c:.2}", s.id);
+            let c = contrast(s.dim, s.panel);
+            assert!(c >= 4.5, "{}: hint text on a floating box has contrast {c:.2}", s.id);
+            let c = contrast(s.text, s.tile);
+            assert!(c >= 4.5, "{}: a toolbar label at rest has contrast {c:.2}", s.id);
+            let c = contrast(s.text, s.hover);
+            assert!(c >= 4.5, "{}: a toolbar label under the pointer has contrast {c:.2}", s.id);
+            let c = contrast(s.on_accent(), s.accent);
+            assert!(c >= 4.5, "{}: an on button's label has contrast {c:.2}", s.id);
+        }
     }
 }

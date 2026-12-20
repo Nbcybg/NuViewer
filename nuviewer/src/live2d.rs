@@ -100,7 +100,7 @@ pub fn pose_model(model: &mut Model, motion: Option<&Motion>, expr: Option<&[(St
 
 impl App {
     pub fn l2d_active(&self) -> bool {
-        self.mode == Mode::Viewer && self.l2d.player.is_some() && !self.editor.open
+        self.mode == Mode::Viewer && self.l2d.player.is_some()
     }
 
     /// Follow the picture in front: a `.model3.json` / `.moc3` gets a player when the Core is there. Called from `poll_background`.

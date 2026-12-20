@@ -8,8 +8,10 @@
 
 use std::cell::RefCell;
 use windows::core::{w, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -408,6 +410,23 @@ unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
                 return LRESULT(1);
             }
         }
+        // The menu tells its owner which line is selected (WM_MENUSELECT is sent, so the message hook
+        // never sees it): the bar's hook reads this to know whether Left / Right belong to a submenu now.
+        WM_MENUSELECT => {
+            BAR.with(|cell| {
+                let Ok(mut cell) = cell.try_borrow_mut() else { return };
+                if let Some(st) = cell.as_mut() {
+                    // wParam: the line in the low word, its flags in the high word; lParam: the menu the line is in.
+                    // Flags 0xFFFF with no menu = the menu was closed: nothing to learn from it.
+                    let flags = ((wp.0 >> 16) & 0xFFFF) as u32;
+                    if !(flags == 0xFFFF && lp.0 == 0) {
+                        let sel = selection(flags, lp.0 as usize, st.root.0 as usize);
+                        st.in_root = sel.in_root;
+                        st.on_submenu = sel.on_submenu;
+                    }
+                }
+            });
+        }
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wp, lp)
@@ -436,6 +455,262 @@ fn frame_mode(dark: Option<bool>) {
     }
 }
 
+/// What a menu of the bar ended with besides a picked entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarResult {
+    /// An entry was picked: its id.
+    Picked(u32),
+    /// The pointer or an arrow key asked for title `i`'s menu instead.
+    Switch(usize),
+    /// Dismissed: the bar goes away.
+    Closed,
+    /// Esc closed it after a keyboard opening: the bar stays, that title highlighted.
+    Keep,
+}
+
+/// What a bar's menu needs while it is open (all rectangles in SCREEN pixels).
+pub struct BarInfo<'a> {
+    /// Every title of the bar.
+    pub titles: &'a [[i32; 4]],
+    /// The whole strip: a press on it is the bar's, not the picture's under it.
+    pub strip: [i32; 4],
+    /// The title whose menu is open.
+    pub open: usize,
+    /// Opened with the keyboard (Esc then leaves the bar shown).
+    pub keyboard: bool,
+}
+
+/// Where the menu's selection is, as the owner's WM_MENUSELECT reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Selection {
+    /// The selected line is in the menu that was opened (not in a submenu).
+    pub in_root: bool,
+    /// It is an enabled line that opens a submenu.
+    pub on_submenu: bool,
+}
+
+impl Default for Selection {
+    /// A menu just opened by the mouse: no line selected yet, so the keys act on the root menu.
+    fn default() -> Self {
+        Selection { in_root: true, on_submenu: false }
+    }
+}
+
+/// What an arrow key does in an open bar menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arrow {
+    /// Windows' own menu handling (open the submenu, close the submenu, ...).
+    Menu,
+    /// End the menu and open the next title.
+    Next,
+    /// End the menu and open the previous title.
+    Prev,
+}
+
+/// The arrow keys of a bar menu: Right goes on to the next title (wrapping) except on a line that opens a
+/// submenu, where Windows opens it; Left goes back to the previous title except inside a submenu, where Windows
+/// closes only that submenu.
+pub fn arrow(vk: u32, sel: Selection) -> Arrow {
+    match vk {
+        0x27 if !sel.on_submenu => Arrow::Next,
+        0x25 if sel.in_root => Arrow::Prev,
+        _ => Arrow::Menu,
+    }
+}
+
+/// The selection WM_MENUSELECT describes: the item's flags and the menu it is in (both compared by handle).
+fn selection(flags: u32, parent: usize, root: usize) -> Selection {
+    Selection {
+        in_root: parent == root,
+        // MF_POPUP, and not MF_GRAYED / MF_DISABLED: a grayed submenu line does not count as a submenu.
+        on_submenu: flags & 0x10 != 0 && flags & 0x03 == 0,
+    }
+}
+
+/// What the hook of an open bar menu knows and decides.
+struct BarState {
+    titles: Vec<[i32; 4]>,
+    strip: [i32; 4],
+    open: usize,
+    root: HMENU,
+    /// Where the pointer was when the menu opened: a message at that same point is the resting mouse, not a move.
+    anchor: POINT,
+    moved: bool,
+    /// The selected line (from WM_MENUSELECT): it is in the opened menu, and it opens a submenu.
+    in_root: bool,
+    on_submenu: bool,
+    /// What the hook decided the menu ends with (None: Windows has its way).
+    result: Option<BarResult>,
+    /// Esc was pressed while the opened menu had the selection; Alt was pressed.
+    escaped: bool,
+    alt: bool,
+    /// A press on the strip ended the menu: the click Windows still delivers must be eaten.
+    ate_press: bool,
+}
+
+thread_local! {
+    static BAR: RefCell<Option<BarState>> = const { RefCell::new(None) };
+}
+
+/// The point packed in a mouse message's lParam.
+fn point_of(lp: isize) -> POINT {
+    POINT { x: (lp & 0xFFFF) as u16 as i16 as i32, y: ((lp >> 16) & 0xFFFF) as u16 as i16 as i32 }
+}
+
+fn inside(r: [i32; 4], p: POINT) -> bool {
+    p.x >= r[0] && p.x < r[2] && p.y >= r[1] && p.y < r[3]
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
+
+/// Is this window one of the system's menu popups (class "#32768")?
+unsafe fn is_menu_popup(h: HWND) -> bool {
+    if h.0.is_null() {
+        return false;
+    }
+    const POPUP: [u16; 6] = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'6' as u16, b'8' as u16];
+    let mut buf = [0u16; 16];
+    let n = GetClassNameW(h, &mut buf);
+    n == POPUP.len() as i32 && buf[..POPUP.len()] == POPUP
+}
+
+/// A mouse message that belongs to a menu popup rather than to the bar: the message itself is for one, or a popup
+/// (one that opened upwards or sideways) covers the point. The bar never switches on it.
+unsafe fn over_popup(target: HWND, p: POINT) -> bool {
+    is_menu_popup(target) || is_menu_popup(WindowFromPoint(p))
+}
+
+/// The hook of a bar menu: while it is open, a move onto another title, a press on the strip or an arrow key ends it at
+/// once (the program then opens the title asked for), and a press on the strip is swallowed so the picture under the bar
+/// never sees it. Nothing here may panic.
+unsafe extern "system" fn bar_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let mut end = false;
+    let mut swallow = false;
+    if code == MSGF_MENU as i32 && lp.0 != 0 {
+        let msg = &*(lp.0 as *const MSG);
+        swallow = BAR.with(|cell| {
+            let Ok(mut cell) = cell.try_borrow_mut() else { return false };
+            let Some(st) = cell.as_mut() else { return false };
+            if st.result.is_some() {
+                return false;
+            }
+            match msg.message {
+                WM_MOUSEMOVE => {
+                    let p = point_of(msg.lParam.0);
+                    if over_popup(msg.hwnd, p) {
+                        return false;
+                    }
+                    if p.x != st.anchor.x || p.y != st.anchor.y {
+                        st.moved = true;
+                    }
+                    // Only a real move switches: a menu opened from the keyboard must not jump to the title the
+                    // resting mouse happens to sit on.
+                    match st.titles.iter().position(|r| inside(*r, p)) {
+                        Some(i) if st.moved && i != st.open => {
+                            st.result = Some(BarResult::Switch(i));
+                            end = true;
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    let p = point_of(msg.lParam.0);
+                    if over_popup(msg.hwnd, p) {
+                        return false;
+                    }
+                    let r = match st.titles.iter().position(|r| inside(*r, p)) {
+                        // A press on the open title closes it (it does not open it again).
+                        Some(i) if i == st.open => Some(BarResult::Closed),
+                        Some(i) => Some(BarResult::Switch(i)),
+                        // Anywhere else on the strip: closed, and the press is not the picture's.
+                        None if inside(st.strip, p) => Some(BarResult::Closed),
+                        None => None,
+                    };
+                    match r {
+                        Some(r) => {
+                            st.result = Some(r);
+                            st.ate_press = true;
+                            end = true;
+                            true
+                        }
+                        None => false,
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => match msg.wParam.0 as u32 {
+                    // Alt: Windows closes the menu itself, and the bar lets go.
+                    0x12 => {
+                        st.alt = true;
+                        false
+                    }
+                    // Esc: Windows closes it; the bar may stay for the keyboard.
+                    0x1B => {
+                        st.escaped = st.in_root;
+                        false
+                    }
+                    vk => {
+                        let act = arrow(vk, Selection { in_root: st.in_root, on_submenu: st.on_submenu });
+                        let n = st.titles.len();
+                        if act == Arrow::Menu || n == 0 {
+                            false
+                        } else {
+                            st.result = Some(BarResult::Switch(if act == Arrow::Next { (st.open + 1) % n } else { (st.open + n - 1) % n }));
+                            end = true;
+                            true
+                        }
+                    }
+                },
+                _ => false,
+            }
+        });
+    }
+    if end {
+        // Ends the whole menu (submenus included), from this thread's active menu.
+        let _ = EndMenu();
+    }
+    if swallow {
+        return LRESULT(1);
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+/// A thread hook that always comes off again, whatever the menu does.
+struct HookGuard(HHOOK);
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+/// Take the click that ended a bar menu from the queue: the hook swallowed the button down, but Windows still posts
+/// the button up, and a quick next press would pair with it as a double click. Only a recent one inside the strip goes.
+unsafe fn eat_click(hwnd: HWND, strip: [i32; 4]) {
+    let now = GetTickCount();
+    let mut m = MSG::default();
+    for id in [WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+        while PeekMessageW(&mut m, Some(hwnd), id, id, PM_NOREMOVE).as_bool() {
+            if now.wrapping_sub(m.time) >= 50 {
+                break;
+            }
+            let mut p = point_of(m.lParam.0); // queued clicks are in client pixels again
+            let _ = ClientToScreen(hwnd, &mut p);
+            if !inside(strip, p) {
+                break;
+            }
+            let _ = PeekMessageW(&mut m, Some(hwnd), id, id, PM_REMOVE);
+        }
+    }
+}
+
 /// Show the menu at a point given in client pixels of `hwnd` and wait. Returns the chosen item's id, or None if dismissed.
 pub fn popup(hwnd: HWND, x: i32, y: i32, entries: &[Entry]) -> Option<u32> {
     popup_sized(hwnd, x, y, entries, None, false)
@@ -444,9 +719,22 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, entries: &[Entry]) -> Option<u32> {
 /// `popup` with the least width of a line in client pixels (None = the usual), and with the menu's right edge (instead of its left)
 /// at `x`: the list of a box that sits at the edge of a panel stays under the box.
 pub fn popup_sized(hwnd: HWND, x: i32, y: i32, entries: &[Entry], min_w: Option<i32>, right_align: bool) -> Option<u32> {
+    popup_with(hwnd, x, y, entries, min_w, right_align, None).0
+}
+
+/// The menu of a title of the menu bar: like `popup`, but while it is open a move onto another title (or an arrow key)
+/// ends it and says which title to open instead, and a press on the strip never reaches the picture under it.
+pub fn popup_bar(hwnd: HWND, x: i32, y: i32, bar: &BarInfo, entries: &[Entry]) -> BarResult {
+    match popup_with(hwnd, x, y, entries, None, false, Some(bar)).1 {
+        Some(r) => r,
+        None => BarResult::Closed,
+    }
+}
+
+fn popup_with(hwnd: HWND, x: i32, y: i32, entries: &[Entry], min_w: Option<i32>, right_align: bool, bar: Option<&BarInfo>) -> (Option<u32>, Option<BarResult>) {
     unsafe {
         let mut rows = Vec::new();
-        let menu = build(entries, &mut rows)?;
+        let Some(menu) = build(entries, &mut rows) else { return (None, None) };
         let sk = nv_text::skin::current();
         let dpi = GetDpiForWindow(hwnd).max(96);
         // NV_MENU_SCALE: tests draw the menu at another scale (1.5, 2.0) to check the layout without changing the screen's.
@@ -468,8 +756,43 @@ pub fn popup_sized(hwnd: HWND, x: i32, y: i32, entries: &[Entry], min_w: Option<
         // The window must be in front or the menu won't close when the user clicks elsewhere.
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
-        let align = if right_align { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align | TPM_TOPALIGN, pt.x, pt.y, None, hwnd, None);
+        let mut flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_TOPALIGN;
+        flags |= if right_align { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
+        if bar.is_some() {
+            flags |= TPM_NOANIMATION; // switching titles must be quick: no closing animation between them
+        }
+        // The hook lives exactly as long as this menu (it is always removed below).
+        let hook = bar.and_then(|b| {
+            let anchor = cursor();
+            BAR.with(|cell| {
+                *cell.borrow_mut() = Some(BarState {
+                    titles: b.titles.to_vec(),
+                    strip: b.strip,
+                    open: b.open,
+                    root: menu,
+                    anchor,
+                    moved: false,
+                    in_root: true,
+                    on_submenu: false,
+                    result: None,
+                    escaped: false,
+                    alt: false,
+                    ate_press: false,
+                });
+            });
+            SetWindowsHookExW(WH_MSGFILTER, Some(bar_hook), None::<HINSTANCE>, GetCurrentThreadId()).ok()
+        });
+        let picked = {
+            // The hook lives exactly as long as this menu.
+            let _hook = hook.map(HookGuard);
+            TrackPopupMenu(menu, flags, pt.x, pt.y, None, hwnd, None)
+        };
+        let state = BAR.with(|cell| cell.borrow_mut().take());
+        if let (Some(st), Some(b)) = (&state, bar) {
+            if st.ate_press {
+                eat_click(hwnd, b.strip);
+            }
+        }
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)); // documented workaround so the menu dismisses cleanly
         frame_mode(None);
         let _ = RemoveWindowSubclass(hwnd, Some(subclass), 0x4E4D);
@@ -482,7 +805,16 @@ pub fn popup_sized(hwnd: HWND, x: i32, y: i32, entries: &[Entry], min_w: Option<
             }
         });
         let id = picked.0 as u32;
-        (id != 0).then_some(id)
+        let result = state.and_then(|st| match st.result {
+            Some(r) => Some(r),
+            // Esc from a keyboard-opened menu: the bar stays, that title highlighted.
+            None if id == 0 && st.escaped && !st.alt && bar.is_some_and(|b| b.keyboard) => Some(BarResult::Keep),
+            None => None,
+        });
+        match result {
+            Some(r) => (None, Some(r)),
+            None => ((id != 0).then_some(id), None),
+        }
     }
 }
 
@@ -557,4 +889,52 @@ unsafe fn build(entries: &[Entry], rows: &mut Vec<Row>) -> Option<HMENU> {
         }
     }
     Some(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT_PLAIN: Selection = Selection { in_root: true, on_submenu: false };
+    const ROOT_SUB: Selection = Selection { in_root: true, on_submenu: true };
+    const SUB_PLAIN: Selection = Selection { in_root: false, on_submenu: false };
+    const SUB_SUB: Selection = Selection { in_root: false, on_submenu: true };
+
+    #[test]
+    fn right_goes_on_to_the_next_title_except_on_a_line_that_opens_a_submenu() {
+        assert_eq!(arrow(0x27, ROOT_PLAIN), Arrow::Next);
+        assert_eq!(arrow(0x27, ROOT_SUB), Arrow::Menu, "Windows opens the submenu");
+        assert_eq!(arrow(0x27, SUB_PLAIN), Arrow::Next, "a plain line inside a submenu still goes on");
+        assert_eq!(arrow(0x27, SUB_SUB), Arrow::Menu, "a nested submenu opens");
+    }
+
+    #[test]
+    fn left_goes_back_to_the_previous_title_only_from_the_root_menu() {
+        assert_eq!(arrow(0x25, ROOT_PLAIN), Arrow::Prev);
+        assert_eq!(arrow(0x25, ROOT_SUB), Arrow::Prev);
+        assert_eq!(arrow(0x25, SUB_PLAIN), Arrow::Menu, "Windows closes only the submenu");
+        assert_eq!(arrow(0x25, SUB_SUB), Arrow::Menu);
+    }
+
+    #[test]
+    fn a_menu_just_opened_by_the_mouse_acts_on_the_root() {
+        let fresh = Selection::default();
+        assert_eq!(arrow(0x27, fresh), Arrow::Next);
+        assert_eq!(arrow(0x25, fresh), Arrow::Prev);
+    }
+
+    #[test]
+    fn a_grayed_submenu_line_is_not_a_submenu() {
+        let grayed = 0x10 | 0x01; // MF_POPUP | MF_GRAYED
+        assert!(!selection(grayed, 7, 7).on_submenu);
+        assert_eq!(arrow(0x27, selection(grayed, 7, 7)), Arrow::Next, "it goes on like a plain line");
+        let enabled = 0x10; // MF_POPUP
+        assert!(selection(enabled, 7, 7).on_submenu && selection(enabled, 7, 7).in_root);
+        assert!(!selection(enabled, 9, 7).in_root, "the same line seen from a submenu");
+    }
+
+    #[test]
+    fn other_keys_stay_with_the_menu() {
+        assert_eq!(arrow(0x28, ROOT_PLAIN), Arrow::Menu);
+    }
 }

@@ -20,6 +20,9 @@ pub struct Entry {
 pub enum ArcError {
     /// It needs a password (or the one given is wrong).
     Password,
+    /// Part of the archive was unpacked and then the tool failed (a damaged archive, a cut-off one): the files that
+    /// were written are kept, and this says what the tool reported so the caller can tell the user.
+    Partial(String),
     Other(String),
 }
 
@@ -27,6 +30,7 @@ impl std::fmt::Display for ArcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ArcError::Password => write!(f, "a password is needed (or this one is wrong)"),
+            ArcError::Partial(e) => write!(f, "{} {e}", nv_text::tr("only part of it was unpacked:")),
             ArcError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -323,16 +327,13 @@ pub fn extract(path: &Path, dest: &Path, wanted: &[String], password: Option<&st
             progress(1, 1);
             return Ok(());
         }
-        // A damaged archive: 7-Zip unpacks what it can and exits with an error code. That is still a result.
-        if out.status.code() == Some(1) || (out.status.code() == Some(2) && has_files(dest)) {
+        // A damaged archive: 7-Zip unpacks what it can and exits with a warning (1) or an error (2). The files are a
+        // real result, but not a whole one: the reason goes back to the caller instead of a silent Ok.
+        let err = seven_unpack_error(out.status.code(), &String::from_utf8_lossy(&out.stderr), &String::from_utf8_lossy(&out.stdout), has_files(dest));
+        if matches!(err, ArcError::Partial(_)) {
             progress(1, 1);
-            return Ok(());
         }
-        let err = String::from_utf8_lossy(&out.stderr).to_lowercase() + &String::from_utf8_lossy(&out.stdout).to_lowercase();
-        if err.contains("wrong password") || err.contains("password") {
-            return Err(ArcError::Password);
-        }
-        return Err(ArcError::Other(String::from_utf8_lossy(&out.stderr).trim().lines().next().unwrap_or("7-Zip could not unpack this archive").to_string()));
+        return Err(err);
     }
     if let Some(t) = tar_exe() {
         let mut c = Command::new(t);
@@ -369,6 +370,23 @@ fn part_path(target: &Path) -> PathBuf {
 /// Is there any file (not a folder) under `dir`?
 fn has_files(dir: &Path) -> bool {
     std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| match e.metadata() { Ok(m) if m.is_dir() => has_files(&e.path()), Ok(m) => m.len() > 0 && e.path().extension().map_or(true, |x| x != PART_EXT), Err(_) => false })).unwrap_or(false)
+}
+
+/// What a 7-Zip run that did not succeed means. A wrong password is its own error (never a "partial" full of
+/// garbage); exit codes 1 (warning) and 2 (error) with files unpacked are a partial result that keeps the files and
+/// carries the tool's reason; anything else is a plain failure. `has_files` says whether anything was written.
+fn seven_unpack_error(code: Option<i32>, stderr: &str, stdout: &str, has_files: bool) -> ArcError {
+    let lower = stderr.to_lowercase() + &stdout.to_lowercase();
+    if lower.contains("wrong password") || lower.contains("password") {
+        return ArcError::Password;
+    }
+    let reason = stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string).or_else(|| {
+        stdout.lines().map(str::trim).find(|l| l.starts_with("ERROR") || l.starts_with("Errors")).map(str::to_string)
+    });
+    if matches!(code, Some(1) | Some(2)) && has_files {
+        return ArcError::Partial(reason.unwrap_or_else(|| nv_text::tr("7-Zip reported an error while unpacking").to_string()));
+    }
+    ArcError::Other(reason.unwrap_or_else(|| "7-Zip could not unpack this archive".to_string()))
 }
 
 /// The entries of a zip without a (usable) table of contents, found by walking it from the front. A cut-off last entry is
@@ -749,7 +767,7 @@ mod tests {
         }
         let crc = !crc;
         let mut z = ZipCrypto::new(password.as_bytes());
-        let mut enc = |b: u8, z: &mut ZipCrypto| {
+        let enc = |b: u8, z: &mut ZipCrypto| {
             let c = b ^ z.next();
             z.update(b);
             c
@@ -789,6 +807,31 @@ mod tests {
         v.extend_from_slice(&cd_off.to_le_bytes());
         v.extend_from_slice(&0u16.to_le_bytes());
         v
+    }
+
+    #[test]
+    fn seven_zip_warnings_and_errors_with_files_are_partial_not_success() {
+        // Exit 2 with some files unpacked (a damaged archive): kept, but never silently "done".
+        match seven_unpack_error(Some(2), "ERROR: Data Error : pics/2.png\n", "", true) {
+            ArcError::Partial(why) => assert!(why.contains("Data Error"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // Exit 1 (warning: some entries failed) is partial too, with its reason.
+        match seven_unpack_error(Some(1), "WARNING: Cannot open : secret.txt\n", "", true) {
+            ArcError::Partial(why) => assert!(why.contains("secret.txt"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // No reason on stderr: the exit code alone still says it was not whole.
+        assert!(matches!(seven_unpack_error(Some(2), "", "", true), ArcError::Partial(_)));
+        // A wrong password is never a "partial" full of garbage.
+        assert_eq!(seven_unpack_error(Some(2), "ERROR: Wrong password : a.png\n", "", true), ArcError::Password);
+        // Nothing unpacked: a real failure, with the tool's reason.
+        match seven_unpack_error(Some(2), "ERROR: Can not open file as archive\n", "", false) {
+            ArcError::Other(why) => assert!(why.contains("Can not open"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // Exit 1 without any file is not a result either.
+        assert!(matches!(seven_unpack_error(Some(1), "", "", false), ArcError::Other(_)));
     }
 
     #[test]

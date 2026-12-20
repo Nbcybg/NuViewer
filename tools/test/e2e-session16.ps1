@@ -110,15 +110,18 @@ Image.new('RGB', (100, 100), (10, 120, 10)).save(os.path.join(d, 'e_after.png'))
 
     # ================================================================================================
     Write-Host "`n[4] The RAW look toggle (Shift+R) changes the shared setting"
-    Use-Settings "$sandbox\s4.ini" "fullscreen = false`nraw_mode = full"
-    Check 'a picture opens' (Open-Viewer "$d\e_after.png")
-    Key-Mods 0x52 2 600
-    $ini = Get-Content "$sandbox\s4.ini" -Raw
-    Check 'Shift+R: raw_mode = preview (camera look)' ($ini -match 'raw_mode\s*=\s*preview') $ini
-    Key-Mods 0x52 2 600
-    $ini = Get-Content "$sandbox\s4.ini" -Raw
-    Check 'Shift+R again: raw_mode = full (sensor data)' ($ini -match 'raw_mode\s*=\s*full') $ini
-    Close-Viewer
+    if (-not (Test-Path "$d\e_after.png")) { Skip 'raw look toggle' 'no python / Pillow for the test files' }
+    else {
+        Use-Settings "$sandbox\s4.ini" "fullscreen = false`nraw_mode = full"
+        Check 'a picture opens' (Open-Viewer "$d\e_after.png")
+        Key-Mods 0x52 2 600
+        $ini = Get-Content "$sandbox\s4.ini" -Raw
+        Check 'Shift+R: raw_mode = preview (camera look)' ($ini -match 'raw_mode\s*=\s*preview') $ini
+        Key-Mods 0x52 2 600
+        $ini = Get-Content "$sandbox\s4.ini" -Raw
+        Check 'Shift+R again: raw_mode = full (sensor data)' ($ini -match 'raw_mode\s*=\s*full') $ini
+        Close-Viewer
+    }
 
     # ================================================================================================
     Write-Host "`n[5] New formats: HTML, SWF, FLA"
@@ -148,16 +151,24 @@ open(r'$swfPath', 'wb').write(b'CWS' + bytes([10]) + struct.pack('<I', len(body)
     $e = $zip.CreateEntry('DOMDocument.xml'); $w = New-Object IO.StreamWriter($e.Open()); $w.Write('<DOMDocument width="800" height="600" frameRate="30"></DOMDocument>'); $w.Dispose()
     $zip.Dispose()
     Use-Settings "$sandbox\s5.ini" "fullscreen = false"
-    Check 'an HTML page opens (drawn by the browser, or a text card)' (Open-Viewer "$f\a_page.html")
+    $htmlOk = Open-Viewer "$f\a_page.html"
+    if (-not $htmlOk -and $script:viewer -and -not $script:viewer.HasExited) {
+        # The page is drawn by a headless browser the viewer gives 25 s; a busy machine can need most of it, and
+        # Open-Viewer only waits 12 s for a title.
+        $script:win = $script:viewer.MainWindowHandle
+        $htmlOk = $null -ne (Wait-Until { $t = Title; if ($t -and $t -notlike '*loading*') { $t } } 30000)
+    }
+    Check 'an HTML page opens (drawn by the browser, or a text card)' $htmlOk
     Close-Viewer
     if (Test-Path "$f\b_movie.swf") { Check 'a SWF opens (a card for a movie without bitmaps)' (Open-Viewer "$f\b_movie.swf"); Close-Viewer } else { Skip 'swf' 'no python' }
     Check 'an FLA opens (a card)' (Open-Viewer "$f\c_project.fla")
     Close-Viewer
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:LOCALAPPDATA = $realLocal; $env:APPDATA = $realApp
-    Remove-Item Env:\NUVIEWER_SETTINGS -ErrorAction SilentlyContinue
+    $env:NUVIEWER_SETTINGS = Join-Path $script:defaultState 'settings.ini'   # never your real settings
 }
 Write-Host "`n$script:pass passed, $script:fail failed, $script:skip skipped"
 if ($script:fail -gt 0) { exit 1 }

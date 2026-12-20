@@ -5,11 +5,10 @@
 
 use crate::app::{App, Focus};
 use crate::chrome::Btn;
-use crate::gfx::{contains, line_h, outline, pal, rgb, Text};
+use crate::gfx::{contains, line_h, outline, pal, rgb, wrap, Text};
 use crate::input::TextInput;
 use crate::model::{Entry, Kind};
 use crate::state::ViewMode;
-use nv_core::folder::SortKey;
 use nv_render::Renderer;
 
 pub const TREE_ROW: f32 = 26.0;
@@ -68,6 +67,76 @@ pub fn fmt_date(secs: i64) -> String {
     t[..16.min(t.len())].to_string()
 }
 
+/// Cut a path in the MIDDLE so its end stays readable: a row in a whole-computer search is a folder that matters
+/// at its end, not "C:\Users\me\AppD...". Keeps the drive (or UNC share) and the last part(s):
+/// "C:\…\holiday\day 2"; when even that does not fit: "…\day 2"; then the end of the last part: "…ay 2".
+/// `measure` is the drawn width of a text in the caller's font. Pure (a closure instead of a font) so it is testable.
+pub fn fit_path(text: &str, width: i32, measure: &mut dyn FnMut(&str) -> i32) -> String {
+    if width <= 0 {
+        return String::new();
+    }
+    if measure(text) <= width {
+        return text.to_string();
+    }
+    // The head worth keeping: the drive ("C:\") or a UNC share ("\\server\share\"), nothing for a relative path.
+    let head_len = if text.len() >= 3 && text.as_bytes()[1] == b':' && matches!(text.as_bytes()[2], b'\\' | b'/') {
+        3
+    } else if text.starts_with("\\\\") || text.starts_with("//") {
+        let mut seen = 0;
+        let mut end = 2;
+        for (i, c) in text.char_indices().skip(2) {
+            if c == '\\' || c == '/' {
+                seen += 1;
+                if seen == 2 {
+                    end = i + 1;
+                    break;
+                }
+            }
+        }
+        end
+    } else {
+        0
+    };
+    let head = &text[..head_len];
+    let parts: Vec<&str> = text[head_len..].split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    let Some(last) = parts.last().copied() else { return "…".to_string() };
+    // With the head: as many of the last parts as fit.
+    let mut tail = String::new();
+    for p in parts.iter().rev() {
+        let candidate = if tail.is_empty() { (*p).to_string() } else { format!("{p}\\{tail}") };
+        if measure(&format!("{head}…\\{candidate}")) <= width {
+            tail = candidate;
+        } else {
+            break;
+        }
+    }
+    if !tail.is_empty() {
+        return format!("{head}…\\{tail}");
+    }
+    // The head itself takes too much: leave it out.
+    for p in parts.iter().rev() {
+        let candidate = if tail.is_empty() { (*p).to_string() } else { format!("{p}\\{tail}") };
+        if measure(&format!("…\\{candidate}")) <= width {
+            tail = candidate;
+        } else {
+            break;
+        }
+    }
+    if !tail.is_empty() {
+        return format!("…\\{tail}");
+    }
+    // Not even the last part: its end, character by character (Thai and every other script too).
+    let mut cut = String::new();
+    for c in last.chars().rev() {
+        let candidate: String = std::iter::once(c).chain(cut.chars()).collect();
+        if measure(&format!("…{candidate}")) > width {
+            break;
+        }
+        cut = candidate;
+    }
+    format!("…{cut}")
+}
+
 pub fn type_label(e: &Entry) -> String {
     match e.kind {
         Kind::Folder => nv_text::tr("Folder").into_owned(),
@@ -78,28 +147,9 @@ pub fn type_label(e: &Entry) -> String {
 
 // ---- details columns -------------------------------------------------------------------------------------------
 
-/// x positions of the details view: (name start, size right edge, type start, date start, date end).
-pub fn columns(area: [f32; 4], d: f32) -> (f32, f32, f32, f32, f32) {
-    let right = area[2] - 14.0 * d;
-    let date_x = right - 150.0 * d;
-    let type_x = date_x - 96.0 * d;
-    let size_right = type_x - 10.0 * d;
-    (area[0] + 52.0 * d, size_right, type_x, date_x, right)
-}
-
-/// Which sort key a click at window x on the details header means.
-pub fn header_hit(app: &App, x: f32) -> Option<SortKey> {
-    let (name_x, size_right, type_x, date_x, _) = columns(app.chrome.area, app.dpi);
-    Some(if x < size_right - 80.0 * app.dpi {
-        let _ = name_x;
-        SortKey::Name
-    } else if x < type_x {
-        SortKey::Size
-    } else if x < date_x {
-        SortKey::Type
-    } else {
-        SortKey::Modified
-    })
+/// Which column a click at window x on the details header means (the same layout the rows are drawn with).
+pub fn header_hit(app: &App, x: f32) -> Option<crate::columns::Col> {
+    crate::columns::hit(&app.columns_layout(), x)
 }
 
 // ---- a text box -------------------------------------------------------------------------------------------------
@@ -131,7 +181,9 @@ pub fn draw_box(r: &mut Renderer, text: &mut Text, rect: [f32; 4], s: &str, ti: 
         }
         None => {
             if s.is_empty() {
-                text.draw(r, placeholder, font, rect[0] + pad, ty, rgb(pal::dim(), 1.0));
+                // A narrow box cuts the placeholder with an ellipsis instead of running over the border.
+                let fitted = text.fit(placeholder, font, view_w as i32);
+                text.draw(r, &fitted, font, rect[0] + pad, ty, rgb(pal::dim(), 1.0));
             } else {
                 let fitted = text.fit(s, font, view_w as i32);
                 text.draw(r, &fitted, font, rect[0] + pad, ty, rgb(pal::text(), 1.0));
@@ -173,22 +225,36 @@ pub fn draw_folder_cover(r: &mut Renderer, b: [f32; 4], id: u64, tw: u32, th: u3
     let _ = r.fill_rect([x0, y0 + s * 0.36, x0 + s, y0 + s * 0.8], rgb(0xF2C75E, 0.97));
 }
 
-/// A picture-less file: a card with its extension.
+/// A picture-less file: a card with its extension. A file whose thumbnail could not be made gets the error colours
+/// (the warning sign is drawn over it by `draw_warning_badge`).
 pub fn draw_card(r: &mut Renderer, text: &mut Text, b: [f32; 4], ext: &str, failed: bool, d: f32) {
     let (w, h) = (b[2] - b[0], b[3] - b[1]);
     let (cw, ch) = (w.min(h) * 0.56, w.min(h) * 0.7);
     let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
     let card = [cx - cw / 2.0, cy - ch / 2.0, cx + cw / 2.0, cy + ch / 2.0];
-    let _ = r.fill_rect(card, rgb(if failed { 0x5A2A2A } else { 0x3A3D42 }, 1.0));
-    outline(r, card, 1.0, rgb(if failed { 0x8A4444 } else { 0x55595F }, 1.0));
+    let _ = r.fill_rect(card, rgb(if failed { pal::panel() } else { pal::tile() }, 1.0));
+    outline(r, card, 1.0, rgb(if failed { pal::error() } else { pal::edge() }, 1.0));
     let label = if ext.is_empty() { "?".to_string() } else { ext.to_uppercase() };
     let size = (cw * 0.28).clamp(9.0 * d, 20.0 * d) as i32;
     let label = text.fit(&label, size, (cw - 6.0) as i32);
     text.draw_centered(r, &label, size, cx, cy - line_h(size) / 2.0, rgb(if failed { pal::error() } else { pal::dim() }, 1.0));
 }
 
+/// A warning sign in the corner of a tile whose thumbnail could not be made (a broken or empty file).
+fn draw_warning_badge(r: &mut Renderer, text: &mut Text, b: [f32; 4], d: f32) {
+    let big = (b[2] - b[0]) >= 48.0 * d;
+    let size = px(if big { 13.0 } else { 9.0 }, d);
+    let label = "\u{26A0}";
+    let w = text.width(label, size) as f32 + if big { 8.0 } else { 5.0 } * d;
+    let h = line_h(size) + if big { 2.0 } else { 0.0 } * d;
+    let (x, y) = (b[2] - w - 3.0 * d, b[1] + 3.0 * d);
+    let _ = r.fill_rect([x, y, x + w, y + h], rgb(pal::error(), 0.95));
+    text.draw(r, label, size, x + if big { 4.0 } else { 2.5 } * d, y + if big { 1.0 } else { 0.0 } * d, rgb(0xFFFFFF, 1.0));
+}
+
 impl App {
     pub fn draw(&mut self) {
+        self.recover_device(); // a loss noticed since the last frame gets its new device here
         if self.renderer.is_none() {
             return;
         }
@@ -242,7 +308,7 @@ impl App {
         let label_h = self.label_h();
         let cell = self.cell_px();
         let area = self.chrome.area;
-        let (name_x, size_right, type_x, date_x, _right) = columns(area, d);
+        let lay = self.columns_layout();
         let cursor = self.sel.cursor;
         let drag_target = self.drag.as_ref().and_then(|dr| dr.target.clone());
         let Some(r) = self.renderer.as_mut() else { return };
@@ -280,7 +346,7 @@ impl App {
                 continue;
             }
             let selected = self.sel.ids.contains(&e.id);
-            let failed = self.thumb_failed.contains(&e.id);
+            let failed = self.thumb_failed.contains_key(&e.id);
             let missing = self.listing.missing_of(&e.path);
             let hovered = hover == Some(i);
             let is_drop = e.is_dir() && drag_target.as_ref().map(|t| crate::app::same_dir(t, &e.path)).unwrap_or(false);
@@ -291,7 +357,7 @@ impl App {
             } else if hovered {
                 rgb(pal::hover(), 1.0)
             } else if mode == ViewMode::Details && i % 2 == 1 {
-                rgb(0x1F2124, 1.0)
+                rgb(nv_text::skin::mix(pal::bg(), pal::hover(), 0.5), 1.0)
             } else if mode == ViewMode::Thumbs {
                 rgb(pal::tile(), 1.0)
             } else {
@@ -319,31 +385,65 @@ impl App {
                         let name = self.text.fit(&e.name, name_px, (rc[2] - rc[0] - 12.0 * d) as i32);
                         let c = if missing { pal::error() } else if selected { 0xFFFFFF } else { pal::text() };
                         self.text.draw(r, &name, name_px, rc[0] + 6.0 * d, rc[1] + cell + 3.0 * d, rgb(c, 1.0));
+                        // Where the hit is, dim under the name (the details view has a Folder column for it).
+                        if self.listing.is_search() {
+                            let small = px(11.0, d);
+                            let folder = self.listing.folder_text(e);
+                            let mut measure = |s: &str| self.text.width(s, small) as i32;
+                            let shown = fit_path(&folder, (rc[2] - rc[0] - 12.0 * d) as i32, &mut measure);
+                            self.text.draw(r, &shown, small, rc[0] + 6.0 * d, rc[1] + cell + 3.0 * d + line_h(name_px) + 2.0 * d, rgb(pal::dim(), 0.9));
+                        }
                     }
                 }
                 ViewMode::Details => {
-                    let icon = [rc[0] + 10.0 * d, rc[1] + 3.0 * d, rc[0] + 10.0 * d + 24.0 * d, rc[3] - 3.0 * d];
+                    use crate::columns::{Col, TEXT_PAD};
+                    // The icon, the name and every cell sit on one centre line of the row.
+                    let mid = rc[1] + (rc[3] - rc[1]) / 2.0;
+                    let icon = [rc[0] + 10.0 * d, mid - 12.0 * d, rc[0] + 34.0 * d, mid + 12.0 * d];
                     draw_visual(r, &mut self.text, e, icon, 0.0, failed, d);
-                    let ty = rc[1] + (rc[3] - rc[1] - line_h(name_px)) / 2.0;
-                    let name = self.text.fit(&e.name, name_px, (size_right - 90.0 * d - name_x) as i32);
-                    self.text.draw(r, &name, name_px, name_x, ty, rgb(if missing { pal::error() } else { pal::text() }, 1.0));
-                    if !e.is_dir() && !self.listing.is_collection() {
-                        self.text.draw_right(r, &fmt_bytes(e.size), name_px, size_right, ty, rgb(pal::dim(), 1.0));
-                    }
-                    self.text.draw(r, &type_label(e), name_px, type_x, ty, rgb(pal::dim(), 1.0));
-                    // A collection entry's date is not read on open (that would be one stat per line): empty rather than 1970.
-                    if !self.listing.is_collection() {
-                        self.text.draw(r, &fmt_date(e.modified), name_px, date_x, ty, rgb(pal::dim(), 1.0));
-                    } else if missing {
-                        self.text.draw(r, &nv_text::tr("missing"), name_px, date_x, ty, rgb(pal::error(), 1.0));
+                    let ty = mid - line_h(name_px) / 2.0;
+                    // Every column the layout kept, cut to its width (a long Thai or German text too).
+                    for &(col, x0, x1) in &lay {
+                        let text = crate::facts_ui::column_text(&self.listing, e, col);
+                        // Not read yet while the reader is on this folder: a faint "…" says so (never a guess);
+                        // once it was read and nothing is known the cell stays empty.
+                        let waiting = text.is_empty() && col.needs_facts() && !e.is_dir() && self.facts.running() && !self.listing.facts.contains_key(&e.id);
+                        if text.is_empty() && !waiting {
+                            continue;
+                        }
+                        let (text, colour) = if waiting {
+                            ("…".to_string(), rgb(pal::dim(), 0.45))
+                        } else {
+                            let colour = if col == Col::Name {
+                                rgb(if missing { pal::error() } else { pal::text() }, 1.0)
+                            } else if missing && col == Col::Modified {
+                                // A collection entry's date is not read on open: a missing one says so where the date would be.
+                                rgb(pal::error(), 1.0)
+                            } else {
+                                rgb(pal::dim(), 1.0)
+                            };
+                            (text, colour)
+                        };
+                        let limit = (x1 - x0 - 2.0 * TEXT_PAD * d) as i32;
+                        // A folder path is cut in the middle (its end is what tells one folder from another).
+                        let shown = if col == Col::Folder {
+                            let mut measure = |s: &str| self.text.width(s, name_px) as i32;
+                            fit_path(&text, limit, &mut measure)
+                        } else {
+                            self.text.fit(&text, name_px, limit)
+                        };
+                        // The waiting "…" goes through the same placement as the value, so it stands where it will.
+                        draw_cell(r, &mut self.text, col, &shown, name_px, x0, x1, ty, colour, d);
                     }
                 }
                 ViewMode::List => {
-                    let icon = [rc[0] + 4.0 * d, rc[1] + 2.0 * d, rc[0] + 4.0 * d + 24.0 * d, rc[3] - 2.0 * d];
+                    // The same left indent as the details view: the icon at 10, the name where its Name column starts.
+                    let mid = rc[1] + (rc[3] - rc[1]) / 2.0;
+                    let icon = [rc[0] + 10.0 * d, mid - 12.0 * d, rc[0] + 34.0 * d, mid + 12.0 * d];
                     draw_visual(r, &mut self.text, e, icon, 0.0, failed, d);
-                    let ty = rc[1] + (rc[3] - rc[1] - line_h(name_px)) / 2.0;
-                    let name = self.text.fit(&e.name, name_px, (rc[2] - rc[0] - 40.0 * d) as i32);
-                    self.text.draw(r, &name, name_px, rc[0] + 34.0 * d, ty, rgb(if missing { pal::error() } else { pal::text() }, 1.0));
+                    let ty = mid - line_h(name_px) / 2.0;
+                    let name = self.text.fit(&e.name, name_px, (rc[2] - rc[0] - 60.0 * d) as i32);
+                    self.text.draw(r, &name, name_px, rc[0] + 52.0 * d, ty, rgb(if missing { pal::error() } else { pal::text() }, 1.0));
                 }
             }
             if is_drop {
@@ -360,24 +460,36 @@ impl App {
             let hb = [area[0], area[1], area[2], area[1] + 28.0 * d];
             let _ = r.fill_rect(hb, rgb(pal::panel(), 1.0));
             let _ = r.fill_rect([hb[0], hb[3] - 1.0, hb[2], hb[3]], rgb(pal::edge(), 1.0));
-            let key = self.listing.order.key;
-            let mark = |k: SortKey| -> &'static str {
-                if self.listing.order.shuffle.is_some() || key != k { "" } else if self.listing.order.descending { " ▼" } else { " ▲" }
-            };
             let ty = hb[1] + (hb[3] - hb[1] - line_h(name_px)) / 2.0;
             let dim = rgb(pal::text(), 0.85);
-            // Translated before the draw calls, so the column headers follow the language like every other label.
-            let h_name = format!("{}{}", nv_text::tr("Name"), mark(SortKey::Name));
-            let h_size = format!("{}{}", nv_text::tr("Size"), mark(SortKey::Size));
-            let h_type = format!("{}{}", nv_text::tr("Type"), mark(SortKey::Type));
-            let h_modified = format!("{}{}", nv_text::tr("Modified"), mark(SortKey::Modified));
-            self.text.draw(r, &h_name, name_px, name_x, ty, dim);
-            self.text.draw_right(r, &h_size, name_px, size_right, ty, dim);
-            self.text.draw(r, &h_type, name_px, type_x, ty, dim);
-            self.text.draw(r, &h_modified, name_px, date_x, ty, dim);
+            // Translated before the draw calls, so the column headers follow the language like every other label; a
+            // header wider than its column (German, Thai) is cut with an ellipsis like every other text.
+            for &(col, x0, x1) in &lay {
+                let arrow = if self.listing.sort_arrow_on(col) {
+                    if self.listing.order.descending { " ▼" } else { " ▲" }
+                } else {
+                    ""
+                };
+                let label = format!("{}{}", nv_text::tr(col.label()), arrow);
+                let shown = self.text.fit(&label, name_px, (x1 - x0 - 2.0 * crate::columns::TEXT_PAD * d) as i32);
+                if col.right() {
+                    self.text.draw_right(r, &shown, name_px, x1 - crate::columns::TEXT_PAD * d, ty, dim);
+                } else {
+                    self.text.draw(r, &shown, name_px, x0 + crate::columns::TEXT_PAD * d, ty, dim);
+                }
+            }
         }
         if self.listing.len() == 0 && self.loading.is_none() {
-            let msg = if !self.listing.search.is_empty() { "Nothing matches the search" } else { "This folder has nothing to show" };
+            let msg = if self.search.running {
+                "Searching…"
+            } else if self.listing.is_search() && self.search.stopped {
+                // Esc before anything was found: not the same as "nothing matches".
+                "Stopped before anything was found"
+            } else if !self.listing.search.is_empty() || self.listing.is_search() || !self.search.criteria.is_empty() {
+                "Nothing matches the search"
+            } else {
+                "This folder has nothing to show"
+            };
             let cx = (area[0] + area[2]) / 2.0;
             self.text.draw_centered_tr(r, msg, px(16.0, d), cx, area[1] + 80.0 * d, rgb(pal::dim(), 1.0));
         }
@@ -408,20 +520,32 @@ impl App {
         let n = self.listing.len();
         let sel: Vec<&Entry> = self.sel.entries(&self.listing);
         let picked = self.sel.count(&self.listing);
-        let mut s = nv_text::tf("gallery.items", &[&n]);
+        // A search says where it is first (it may still be walking), then the usual counts.
+        let mut s = String::new();
+        if let Some(line) = self.search.status() {
+            s.push_str(&line);
+            s.push_str("  ·  ");
+        }
+        // One item is said as one ("1 item", not "1 items"); Thai has no plural, its line is the same for both.
+        s.push_str(&nv_text::tf(if n == 1 { "gallery.one_item" } else { "gallery.items" }, &[&n]));
+        // The details are read in the background: say how far it is, and nothing once it is done.
+        if self.facts.running() {
+            s = format!("{}  ·  {s}", nv_text::tf("Reading details… {0} / {1}", &[&self.facts.read, &self.facts.total]));
+        }
         if picked > 0 {
             let bytes: u64 = sel.iter().map(|e| e.size).sum();
             s += &format!("  ·  {}", nv_text::tf("gallery.selected", &[&picked, &fmt_bytes(bytes)]));
         }
-        // How long the visible thumbnails took is a developer read-out: only the tests ask for it.
-        if let Some(ms) = self.timing.visible_ready_ms.filter(|_| std::env::var_os("NUGALLERY_TEST").is_some()) {
+        // How long the visible thumbnails took is a developer read-out: only the tests ask for it, and a search
+        // listing has no folder of its own to time.
+        if let Some(ms) = self.timing.visible_ready_ms.filter(|_| !self.listing.is_search() && std::env::var_os("NUGALLERY_TEST").is_some()) {
             s += &format!("  ·  {}", nv_text::tf("gallery.thumbs_ms", &[&self.timing.visible_count, &format!("{ms:.0}")]));
         }
         if self.listing.order.shuffle.is_some() {
             s += &format!("  ·  {}", nv_text::t("gallery.shuffled"));
         } else {
             let dir = if self.listing.order.descending { "↓" } else { "↑" };
-            let by = nv_text::tr(self.listing.order.key.label()).to_lowercase();
+            let by = nv_text::tr(self.listing.sort_label()).to_lowercase();
             s += &format!("  ·  {}", nv_text::tf("gallery.sorted_by", &[&by, &dir]));
         }
         if self.listing.show != crate::model::Show::Media {
@@ -436,15 +560,29 @@ impl App {
         if let Some(m) = self.sel.cursor.and_then(|c| self.listing.get(c)).and_then(|e| self.listing.ratings.get(&e.id)).filter(|m| !m.is_empty()) {
             s += &format!("  ·  {}", nv_text::tr(&m.describe()));
         }
+        // The criteria in force, with an ✕ at the end to clear them.
+        let has_criteria = !self.search.criteria.is_empty();
+        if has_criteria {
+            s += &format!("  ·  {}", self.search.criteria.describe_at(nv_win::utc_offset_minutes()));
+        }
         let font = px(12.0, d);
         let area = g.area;
-        let w = self.text.width(&s, font) as f32 + 16.0 * d;
+        let mark = " ✕";
+        let w = self.text.width(&s, font) as f32 + if has_criteria { self.text.width(mark, font) as f32 } else { 0.0 } + 16.0 * d;
         let h = line_h(font) + 6.0 * d;
         let x = area[0] + 10.0 * d;
         let y = area[3] - h - 8.0 * d;
+        self.criteria_chip = has_criteria.then(|| {
+            let left = x + 8.0 * d + self.text.width(&s, font) as f32;
+            [left, y, left + self.text.width(mark, font) as f32, y + h]
+        });
         let Some(r) = self.renderer.as_mut() else { return };
-        let _ = r.fill_rect([x, y, x + w, y + h], rgb(0x0E0E0E, 0.78));
+        let _ = r.fill_rect([x, y, x + w, y + h], rgb(pal::overlay(), 0.95));
         self.text.draw(r, &s, font, x + 8.0 * d, y + 3.0 * d, rgb(pal::text(), 0.95));
+        if has_criteria {
+            let left = x + 8.0 * d + self.text.width(&s, font) as f32;
+            self.text.draw(r, mark, font, left, y + 3.0 * d, rgb(pal::accent(), 1.0));
+        }
     }
 
     fn draw_toolbar(&mut self) {
@@ -459,11 +597,13 @@ impl App {
         let can_back = !self.back.is_empty();
         let can_fwd = !self.forward.is_empty();
         let pin = self.panels.pin_top;
-        let key_label = nv_text::tr(self.listing.order.key.label()).into_owned();
-        let show_label = if self.listing.show == crate::model::Show::Media { nv_text::tr("Show").into_owned() } else { format!("{} •", nv_text::tr("Show")) };
+        let key_label = nv_text::tr(self.listing.sort_label()).into_owned();
+        let show_label = if self.listing.show == crate::model::Show::Media && self.search.criteria.is_empty() { nv_text::tr("Show").into_owned() } else { format!("{} •", nv_text::tr("Show")) };
         let path_text = self.display_dir().display().to_string();
         let search_text = self.listing.search.clone();
-        let search_placeholder = nv_text::tr("Search");
+        let search_placeholder = nv_text::tr(self.search.scope.placeholder()).into_owned();
+        let scope_label = format!("{} ▾", nv_text::tr(self.search.scope.short()));
+        let scope_on = self.search.scope != crate::search::Scope::Folder || !self.search.criteria.is_empty();
         let Some(r) = self.renderer.as_mut() else { return };
         let _ = r.fill_rect(top, rgb(pal::panel(), 1.0));
         let _ = r.fill_rect([top[0], top[3] - 1.0, top[2], top[3]], rgb(pal::edge(), 1.0));
@@ -477,10 +617,11 @@ impl App {
                 Btn::ViewDetails => mode == ViewMode::Details,
                 Btn::ViewList => mode == ViewMode::List,
                 Btn::PinTop => pin,
+                Btn::Scope => scope_on,
                 _ => false,
             };
             let dead = (*b == Btn::Back && !can_back) || (*b == Btn::Forward && !can_fwd);
-            let bg = if on { rgb(pal::accent(), 0.85) } else if hot && !dead { rgb(0x3A3E44, 1.0) } else { rgb(0x2B2E33, 1.0) };
+            let bg = if on { rgb(pal::accent(), 1.0) } else if hot && !dead { rgb(pal::hover(), 1.0) } else { rgb(pal::tile(), 1.0) };
             let _ = r.fill_rect(*rc, bg);
             let label = match b {
                 Btn::Prev => "◀".to_string(),
@@ -490,16 +631,20 @@ impl App {
                 Btn::Up => "↑".to_string(),
                 Btn::Sort => format!("{key_label} ▾"),
                 Btn::Show => format!("{show_label} ▾"),
-                Btn::ViewThumbs => "▦".to_string(),
-                Btn::ViewDetails => "☰".to_string(),
-                Btn::ViewList => "≣".to_string(),
+                Btn::Scope => scope_label.clone(),
+                // The three view buttons are drawn from rectangles: the font has no ▦ / ☰ / ≣.
+                Btn::ViewThumbs | Btn::ViewDetails | Btn::ViewList => String::new(),
                 Btn::Tools => format!("{} ▾", nv_text::tr("Tools")),
                 Btn::PinTop => nv_text::tr("Pin").into_owned(),
                 _ => String::new(),
             };
-            let f = if matches!(b, Btn::Sort | Btn::Show | Btn::Tools | Btn::PinTop) { small } else { font };
-            let c = if dead { rgb(pal::dim(), 0.5) } else { rgb(pal::text(), 1.0) };
-            self.text.draw_centered(r, &label, f, (rc[0] + rc[2]) / 2.0, rc[1] + (rc[3] - rc[1] - line_h(f)) / 2.0, c);
+            let f = if matches!(b, Btn::Sort | Btn::Show | Btn::Tools | Btn::Scope | Btn::PinTop) { small } else { font };
+            let c = if dead { rgb(pal::dim(), 0.5) } else if on { rgb(nv_text::skin::current().on_accent(), 1.0) } else { rgb(pal::text(), 1.0) };
+            if matches!(b, Btn::ViewThumbs | Btn::ViewDetails | Btn::ViewList) {
+                draw_view_icon(r, *b, *rc, c, d);
+            } else {
+                self.text.draw_centered(r, &label, f, (rc[0] + rc[2]) / 2.0, rc[1] + (rc[3] - rc[1] - line_h(f)) / 2.0, c);
+            }
         }
         let path_focus = self.active.as_ref().filter(|a| a.focus == Focus::Path);
         let search_focus = self.active.as_ref().filter(|a| a.focus == Focus::Search);
@@ -511,6 +656,9 @@ impl App {
 
     /// Rename box, toasts, progress, help.
     fn draw_overlays(&mut self, w: f32, h: f32, d: f32) {
+        if self.help {
+            return self.draw_help(w, h, d);
+        }
         let font = px(15.0, d);
         let small = px(13.0, d);
         let rename = self.active.as_ref().filter(|a| matches!(a.focus, Focus::Rename(_) | Focus::NewFolder(_) | Focus::Collection(_))).map(|a| {
@@ -524,14 +672,14 @@ impl App {
         });
         let toast = self.toast.as_ref().map(|(t, _)| t.clone());
         let job = self.job.as_ref().map(|j| nv_text::tf("gallery.job", &[&j.label, &self.job_text]));
-        let help = self.help;
         let Some(r) = self.renderer.as_mut() else { return };
         if let Some((ti, err, title)) = rename {
             let bw = (w * 0.42).clamp(320.0 * d, 760.0 * d);
             let bh = 38.0 * d;
             let x = (w - bw) / 2.0;
             let y = h * 0.36;
-            let _ = r.fill_rect([x - 12.0 * d, y - 36.0 * d, x + bw + 12.0 * d, y + bh + 14.0 * d + if err.is_some() { 24.0 * d } else { 0.0 }], rgb(0x0E0E0E, 0.92));
+            let _ = r.fill_rect([x - 12.0 * d, y - 36.0 * d, x + bw + 12.0 * d, y + bh + 14.0 * d + if err.is_some() { 24.0 * d } else { 0.0 }], rgb(pal::overlay(), 0.97));
+            outline(r, [x - 12.0 * d, y - 36.0 * d, x + bw + 12.0 * d, y + bh + 14.0 * d + if err.is_some() { 24.0 * d } else { 0.0 }], 1.0, rgb(pal::edge(), 1.0));
             self.text.draw_tr(r, title, small, x, y - 28.0 * d, rgb(pal::dim(), 1.0));
             draw_box(r, &mut self.text, [x, y, x + bw, y + bh], &ti.text(), Some(&ti), "", font, d, err.is_some());
             if let Some(e) = err {
@@ -543,7 +691,7 @@ impl App {
             let bh = line_h(small) + 12.0 * d;
             let x = (w - tw) / 2.0;
             let y = h - bh - 56.0 * d;
-            let _ = r.fill_rect([x, y, x + tw, y + bh], rgb(0x0E0E0E, 0.92));
+            let _ = r.fill_rect([x, y, x + tw, y + bh], rgb(pal::overlay(), 0.97));
             outline(r, [x, y, x + tw, y + bh], 1.0, rgb(pal::accent(), 0.9));
             self.text.draw(r, &j, small, x + 12.0 * d, y + 6.0 * d, rgb(pal::text(), 1.0));
         }
@@ -552,34 +700,138 @@ impl App {
             let tw = self.text.width(&t, small) as f32 + 24.0 * d;
             let bh = line_h(small) + 12.0 * d;
             let (x, y) = (14.0 * d + self.chrome.area[0], h - bh - 44.0 * d);
-            let _ = r.fill_rect([x, y, x + tw, y + bh], rgb(0x0E0E0E, 0.92));
+            let _ = r.fill_rect([x, y, x + tw, y + bh], rgb(pal::overlay(), 0.97));
+            outline(r, [x, y, x + tw, y + bh], 1.0, rgb(pal::edge(), 1.0));
             self.text.draw(r, &t, small, x + 12.0 * d, y + 6.0 * d, rgb(pal::text(), 1.0));
         }
-        if help {
-            let help: Vec<String> = help_lines().into_iter().map(|l| nv_text::tr(&l).into_owned()).collect();
-            let credits = nv_core::about::credit_lines();
-            let font = px(14.0, d);
-            let lh = line_h(font);
-            let n = help.len() + credits.len();
-            let tw = help.iter().chain(credits.iter()).map(|l| self.text.width(l, font)).max().unwrap_or(0) as f32 + 40.0 * d;
-            let th = n as f32 * lh + 30.0 * d;
-            let (x, y) = (((w - tw) / 2.0).max(0.0), ((h - th) / 2.0).max(0.0));
-            let _ = r.fill_rect([x, y, x + tw, y + th], rgb(0x0E0E0E, 0.95));
-            for (i, l) in help.iter().enumerate() {
-                let c = if i == 0 { rgb(pal::text(), 1.0) } else { rgb(0xD0D4DA, 1.0) };
-                self.text.draw(r, l, font, x + 20.0 * d, y + 15.0 * d + i as f32 * lh, c);
+    }
+
+    /// The help page (F1): an opaque page with the keys in a table by topic; C shows the credits and their links.
+    fn draw_help(&mut self, w: f32, h: f32, d: f32) {
+        let font = px(14.0, d);
+        let small = px(13.0, d);
+        let lh = line_h(font);
+        let slh = line_h(small);
+        let pad = 26.0 * d;
+        let title = format!("NuGallery {} — {}", env!("CARGO_PKG_VERSION"), nv_text::tr("keys and mouse"));
+        self.help_links.clear();
+        // Everything is measured before the renderer is borrowed.
+        let groups: Vec<(String, Vec<(String, String)>)> = HELP_GROUPS
+            .iter()
+            .map(|g| (nv_text::tr(g.0).into_owned(), g.1.iter().map(|row| (row.0.to_string(), nv_text::tr(row.1).into_owned())).collect()))
+            .collect();
+        let key_w = groups.iter().flat_map(|(_, rows)| rows.iter()).map(|(k, _)| self.text.width(k, small)).max().unwrap_or(0) as f32;
+        let credits: Option<(Vec<String>, Vec<Option<String>>)> = self.help_credits.then(|| {
+            let lines = nv_core::about::credit_lines();
+            let links = lines.iter().map(|l| nv_core::about::link_of(l)).collect();
+            (lines, links)
+        });
+        let footer = if self.help_credits {
+            nv_text::tr("C: back to the keys").into_owned()
+        } else {
+            format!("{}  ·  {}", nv_text::tf("about.made_by", &[&nv_core::about::STUDIO]), nv_text::tr("C: credits, licences and links"))
+        };
+        let Some(r) = self.renderer.as_mut() else { return };
+        // Opaque: the tiles behind never show through the text.
+        let _ = r.fill_rect([0.0, 0.0, w, h], rgb(pal::overlay(), 1.0));
+        let mut y = pad;
+        self.text.draw(r, &title, font, pad, y, rgb(pal::text(), 1.0));
+        y += lh + 10.0 * d;
+        match credits {
+            Some((lines, links)) => {
+                for (line, link) in lines.iter().zip(links) {
+                    if line.is_empty() {
+                        y += slh * 0.5;
+                        continue;
+                    }
+                    let lw = self.text.width(line, small) as f32;
+                    let x = ((w - lw) / 2.0).max(pad);
+                    let c = if link.is_some() { rgb(pal::accent(), 1.0) } else { rgb(pal::text(), 1.0) };
+                    self.text.draw(r, line, small, x, y, c);
+                    if let Some(u) = link {
+                        let _ = r.fill_rect([x, y + slh - 3.0 * d, x + lw, y + slh - 2.0 * d], rgb(pal::accent(), 0.8));
+                        self.help_links.push(([x, y, x + lw, y + slh], u));
+                    }
+                    y += slh;
+                }
             }
-            // The credits are centred; the website and the support address are links.
-            self.help_links.clear();
-            for (j, l) in credits.iter().enumerate() {
-                let ly = y + 15.0 * d + (help.len() + j) as f32 * lh;
-                let lw = self.text.width(l, font) as f32;
-                let cx = x + (tw - lw) / 2.0;
-                let link = nv_core::about::link_of(l);
-                self.text.draw(r, l, font, cx, ly, if link.is_some() { rgb(0x7DB4FF, 1.0) } else { rgb(0xA5ABB3, 1.0) });
-                if let Some(u) = link {
-                    let _ = r.fill_rect([cx, ly + lh - 3.0 * d, cx + lw, ly + lh - 2.0 * d], rgb(0x7DB4FF, 0.8));
-                    self.help_links.push(([cx, ly, cx + lw, ly + lh], u));
+            None => {
+                let desc_x = pad + key_w + 24.0 * d;
+                let desc_w = (w - pad - desc_x).max(120.0 * d) as i32;
+                for (head, rows) in &groups {
+                    self.text.draw(r, head, small, pad, y, rgb(pal::accent(), 1.0));
+                    y += slh;
+                    for (k, what) in rows {
+                        self.text.draw(r, k, small, pad + 6.0 * d, y, rgb(pal::text(), 1.0));
+                        // A long line (Thai is often wider than English) folds under itself instead of running off the page.
+                        for (n, line) in wrap(what, small, desc_w).into_iter().enumerate() {
+                            self.text.draw(r, &line, small, if n == 0 { desc_x } else { desc_x + 12.0 * d }, y, rgb(pal::dim(), 1.0));
+                            if n > 0 {
+                                y += slh;
+                            }
+                        }
+                        y += slh;
+                    }
+                    y += 4.0 * d;
+                }
+            }
+        }
+        let fy = (h - pad - slh).max(y + 8.0 * d);
+        self.text.draw(r, &footer, small, pad, fy, rgb(pal::dim(), 1.0));
+    }
+}
+
+/// One cell of a details row (or of its header): a name from the left, a number against the right edge, and a
+/// value with an alignment point (a dimension's "×", the dot of an fps or a length) whose point sits at the same x
+/// in every row. The point is `Col::point_at` logical pixels into the column's text room.
+fn draw_cell(r: &mut Renderer, text: &mut Text, col: crate::columns::Col, s: &str, font: i32, x0: f32, x1: f32, y: f32, color: [f32; 4], d: f32) {
+    use crate::columns::{Align, TEXT_PAD};
+    let pad = TEXT_PAD * d;
+    match col.align() {
+        Align::Left => {
+            text.draw(r, s, font, x0 + pad, y, color);
+        }
+        Align::Right => text.draw_right(r, s, font, x1 - pad, y, color),
+        Align::Point => {
+            let at = x0 + pad + col.point_at() * d;
+            let (before, point, after) = col.at_point(s);
+            text.draw_right(r, before, font, at, y, color);
+            let point_w = text.draw(r, point, font, at, y, color);
+            text.draw(r, after, font, at + point_w, y, color);
+        }
+    }
+}
+
+/// The icon of a view button, drawn from rectangles (the font has no ▦ and no tidy ☰ / ≣): four tiles for
+/// thumbnails, rows with a square for details, whole plain rows for a list. All three live in the same 12 x 12
+/// square at the centre of their button, on whole pixels (a half-pixel edge is a blurred one at 125 % and 150 %).
+fn draw_view_icon(r: &mut Renderer, b: Btn, rc: [f32; 4], color: [f32; 4], d: f32) {
+    let (cx, cy) = ((rc[0] + rc[2]) / 2.0, (rc[1] + rc[3]) / 2.0);
+    let s = (12.0 * d).round() as i32;
+    let (x0, y0) = ((cx - s as f32 / 2.0).round() as i32, (cy - s as f32 / 2.0).round() as i32);
+    let mut cell = |x: i32, y: i32, w: i32, h: i32| {
+        let _ = r.fill_rect([(x0 + x) as f32, (y0 + y) as f32, (x0 + x + w) as f32, (y0 + y + h) as f32], color);
+    };
+    let lh = (s as f32 / 6.0).round() as i32;
+    match b {
+        Btn::ViewThumbs => {
+            let t = (s * 5 + 6) / 12; // a tile is 5 of the 12, rounded to a whole pixel
+            let gap = s - 2 * t;
+            for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                cell(i * (t + gap), j * (t + gap), t, t);
+            }
+        }
+        _ => {
+            for k in 0..3 {
+                let y = ((s - lh) as f32 * k as f32 / 2.0).round() as i32;
+                if b == Btn::ViewDetails {
+                    // A small square (the item's icon) and its line.
+                    let sq = (s / 4).max(2);
+                    cell(0, y, sq, lh);
+                    cell(sq + 2, y, s - sq - 2, lh);
+                } else {
+                    // A list is three whole lines.
+                    cell(0, y, s, lh);
                 }
             }
         }
@@ -644,31 +896,76 @@ fn draw_visual_inner(r: &mut Renderer, text: &mut Text, e: &Entry, b: [f32; 4], 
         let _ = r.draw_thumb(e.id, [l, t, l + w, t + h]);
     } else if !e.has_thumb() || failed {
         draw_card(r, text, inner, &e.ext, failed && e.has_thumb(), d);
+        if failed && e.has_thumb() {
+            draw_warning_badge(r, text, b, d);
+        }
     }
 }
 
-fn help_lines() -> Vec<String> {
-    [
-        concat!("NuGallery ", env!("CARGO_PKG_VERSION"), " — keys and mouse"),
-        "",
-        "Mouse   wheel: scroll  ·  Ctrl+wheel or Ctrl + / Ctrl −: thumbnail size (columns)  ·  Ctrl+0: default size",
-        "        click: select  ·  Ctrl+click: add / remove  ·  Shift+click: range  ·  drag on empty space: select a box",
-        "        double-click / middle click: view  ·  right click: menu  ·  edges: left = folders, right = details,",
-        "        top = toolbar, bottom = Windows taskbar (pin a panel with its Pin button, or Ctrl+B / Ctrl+I / Ctrl+T)",
-        "Keys    arrows / PgUp / PgDn / Home / End: move  ·  Shift+arrows: extend  ·  Ctrl+A: select all  ·  Esc: clear",
-        "        Space: view in NuViewer  ·  Enter: next file  ·  F8: slideshow  ·  a letter: jump to the name  ·  Backspace / Alt+↑: up  ·  Alt+← / →: back / forward",
-        "        Shift+1..5: stars (Shift+0 none)  ·  Shift+6 7 8 9 and Shift+`: red, yellow, green, blue, purple label  ·  Ctrl+Shift+X: reject  (saved in the .xmp sidecar; View > Rating shows only some)",
-        "        1 2 3 4 5: thumbnail size  ·  `: reset size  ·  Ctrl+1 / 2 / 3: thumbnails / details / list  ·  Ctrl+J: sort  ·  Ctrl+Shift+J: group  ·  Ctrl+R: shuffle",
-        "        F2 rename  ·  Del Recycle Bin (asks first)  ·  Shift+Del delete for good  ·  Ctrl+Z undo a delete / move / rename / copy  ·  Ctrl+N new folder  ·  F5 refresh",
-        "        Alt or F10 (or the pointer on the top edge): menu bar  ·  Alt+F, Alt+E, Alt+V, Alt+T, Alt+H open a menu  ·  Ctrl+G group image sequences  ·  Ctrl+Shift+G group RAW + JPG pairs",
-        "        Ctrl+C copy file  ·  Ctrl+X cut  ·  Ctrl+V paste  ·  Ctrl+Shift+C copy path  ·  F6 move to  ·  F7 copy to  ·  Ctrl+P print  ·  Ctrl+Shift+P make a PDF  ·  Ctrl+Shift+E unpack an archive",
-        "        Ctrl+F search  ·  Ctrl+L address bar  ·  F11 fullscreen  ·  F1 this help  ·  Alt+F4 exit",
-        "Many files selected: right click > Batch (rename, convert, change time stamp, remove metadata) and Compress",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
+/// One line of the help table: the keys on the left, what they do on the right.
+struct HelpRow(&'static str, &'static str);
+/// A titled group of help lines.
+struct HelpGroup(&'static str, &'static [HelpRow]);
+
+/// The help page, grouped like the viewer's: keys are shown as they are on the keyboard; the text beside them is
+/// translated by `nv_text::tr`. `F1` opens it, `C` switches to the credits and back.
+const HELP_GROUPS: &[HelpGroup] = &[
+    HelpGroup(
+        "Mouse",
+        &[
+            HelpRow("Wheel", "Scroll · Ctrl+wheel or Ctrl + / Ctrl −: thumbnail size · Ctrl+0: default size"),
+            HelpRow("Click", "Select · Ctrl+click: add or remove · Shift+click: a range · drag on empty space: select a box"),
+            HelpRow("Double / middle click", "View in NuViewer · right click: the menu"),
+            HelpRow("Window edges", "Left: folders · right: details · top: toolbar · bottom: taskbar · pin with Ctrl+B / Ctrl+I / Ctrl+T"),
+        ],
+    ),
+    HelpGroup(
+        "Selecting",
+        &[
+            HelpRow("Arrows / PgUp / PgDn / Home / End", "Move · Shift+arrows: extend · Ctrl+A: select all · Esc: clear"),
+            HelpRow("A letter", "Jump to the first name that starts with it (again: the next one)"),
+        ],
+    ),
+    HelpGroup(
+        "Files",
+        &[
+            HelpRow("Space / Enter / F8", "View in NuViewer / next file / slideshow"),
+            HelpRow("Backspace / Alt+← → / Alt+↑", "Up one folder / back and forward / up one folder"),
+            HelpRow("F2 · Del · Shift+Del · Ctrl+Z", "Rename · Recycle Bin (asks first) · delete for good · undo a delete, move or rename"),
+            HelpRow("Ctrl+C / X / V · Ctrl+Shift+C", "Copy · cut · paste · copy the path"),
+            HelpRow("F6 / F7 · Ctrl+N · F5", "Move to / copy to a folder · new folder · refresh"),
+            HelpRow("Ctrl+P / Ctrl+Shift+P / Ctrl+Shift+E", "Print · make a PDF · unpack an archive"),
+            HelpRow("Right click > Batch", "Rename, convert, time stamp, remove metadata (many files) · Compress"),
+        ],
+    ),
+    HelpGroup(
+        "View",
+        &[
+            HelpRow("1 … 5 / `", "Thumbnail size · reset it"),
+            HelpRow("Ctrl+1 / 2 / 3", "Thumbnails · details · list"),
+            HelpRow("Ctrl+J / Ctrl+Shift+J / Ctrl+R", "Sort · group · shuffle"),
+            HelpRow("Ctrl+G / Ctrl+Shift+G", "Group image sequences / RAW + JPG pairs"),
+            HelpRow("Ctrl+F / Ctrl+L", "Search · address bar"),
+            HelpRow("Ctrl+Shift+F", "Advanced search: name, type, size, date, dimensions, rating, tags, video"),
+            HelpRow("F11 / F1 / Alt+F4", "Fullscreen · this help · exit"),
+        ],
+    ),
+    HelpGroup(
+        "Culling",
+        &[
+            HelpRow("Shift+1 … 5  (Shift+0)", "Stars, saved in the .xmp sidecar next to the picture"),
+            HelpRow("Shift+6 7 8 9 `", "Red, yellow, green, blue and purple labels"),
+            HelpRow("Ctrl+Shift+X", "Reject · Show rating filters by them"),
+        ],
+    ),
+    HelpGroup(
+        "Other",
+        &[
+            HelpRow("Alt or F10", "Menu bar (or point at the top edge) · Alt+F E V T H open a menu"),
+            HelpRow("Ctrl+, / F9", "Settings (shared with NuViewer)"),
+        ],
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -682,14 +979,58 @@ mod tests {
         assert_eq!(fmt_bytes(5 * 1024 * 1024 * 1024), "5.0 GB");
     }
 
-    #[test]
-    fn detail_columns_are_ordered() {
-        let (n, s, t, d, r) = columns([0.0, 0.0, 1200.0, 800.0], 1.0);
-        assert!(n < s && s < t && t < d && d < r && r <= 1200.0);
+    /// fit_path with every character 7 px wide (Thai too: one char is one char).
+    fn fit_of(text: &str, width: i32) -> String {
+        fit_path(text, width, &mut |s: &str| s.chars().count() as i32 * 7)
     }
 
     #[test]
-    fn the_help_names_the_version() {
-        assert!(help_lines()[0].contains(env!("CARGO_PKG_VERSION")));
+    fn a_path_is_cut_in_the_middle_so_its_end_shows() {
+        let long = r"C:\Users\me\AppData\Local\Pictures\holiday\day 2";
+        assert_eq!(fit_of(long, 10_000), long, "what fits is left alone");
+        assert_eq!(fit_of(long, 140), r"C:\…\holiday\day 2", "the drive and the last parts");
+        assert_eq!(fit_of(long, 60), r"…\day 2", "the last part when the drive does not fit too");
+        assert_eq!(fit_of(long, 30), "…y 2", "the end of the last part");
+        // A root path, and the drive kept as long as it fits.
+        assert_eq!(fit_of(r"D:\", 100), r"D:\");
+        assert_eq!(fit_of(r"D:\", 5), "…");
+        // A UNC path keeps its share.
+        let unc = r"\\server\share\photos\2025\beach";
+        let cut = fit_of(unc, 160);
+        assert!(cut.starts_with(r"\\server\share\…\") && cut.ends_with("beach"), "{cut}");
+        // A relative path has no head to keep.
+        assert_eq!(fit_of(r"pics\a", 100), r"pics\a");
+        assert_eq!(fit_of(r"pics\a", 30), r"…\a");
+        // Thai names are cut by characters, never inside one.
+        let thai = "\u{0E23}\u{0E39}\u{0E1B}\u{0E20}\u{0E32}\u{0E1E}";
+        let path = format!(r"C:\pics\{thai}");
+        assert_eq!(fit_of(&path, 70), format!("…\\{thai}"), "the whole Thai name after the ellipsis");
+        let cut = fit_of(&path, 40);
+        let kept = cut.trim_start_matches('…');
+        assert!(!kept.is_empty() && thai.ends_with(kept), "whole Thai characters from the end: {cut}");
+    }
+
+    #[test]
+    fn the_help_table_is_grouped_and_complete() {
+        assert!(HELP_GROUPS.len() >= 6, "the page is grouped by topic");
+        let mut seen = std::collections::HashSet::new();
+        for g in HELP_GROUPS {
+            assert!(!g.0.is_empty() && !g.1.is_empty(), "a group without a title or lines");
+            for HelpRow(keys, what) in g.1 {
+                assert!(!keys.is_empty() && !what.is_empty(), "an empty help line");
+                assert!(seen.insert(*keys), "{keys} is listed twice");
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_table_fits_a_1280x800_window() {
+        let font = 13;
+        let key_w = HELP_GROUPS.iter().flat_map(|g| g.1.iter()).map(|row| nv_win::text::measure(row.0, font)).max().unwrap_or(0);
+        let widest = HELP_GROUPS.iter().flat_map(|g| g.1.iter()).map(|row| key_w + 24 + nv_win::text::measure(row.1, font)).max().unwrap_or(0) + 26 + 26;
+        assert!(widest <= 1280, "the help table is {widest} px wide");
+        let lines: i32 = 1 + HELP_GROUPS.iter().map(|g| 1 + g.1.len() as i32).sum::<i32>();
+        let height = 26 + 19 + 10 + lines * 18 + HELP_GROUPS.len() as i32 * 4 + 18 + 26;
+        assert!(height <= 800, "the help page is {height} px tall before any line wraps");
     }
 }

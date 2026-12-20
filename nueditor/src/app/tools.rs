@@ -47,6 +47,12 @@ pub struct Tools {
     pub pic_rect: [f32; 4],
     /// Brush size of the heal tools, percent of the picture's long side.
     pub brush: f32,
+    /// Feather of the next heal strokes, percent of the brush radius that fades out.
+    pub feather: f32,
+    /// Opacity of the next heal strokes, percent of the repair that is mixed in.
+    pub opacity: f32,
+    /// The heal stroke picked in the Heal group's list (index into `recipe.retouch`), if any.
+    pub selected_stroke: Option<usize>,
     /// The pointer over the picture (window pixels), for the brush outline.
     pub cursor: Option<(i32, i32)>,
     /// The stroke being painted, in 0..1 of the original picture.
@@ -77,6 +83,9 @@ impl Default for Tools {
             warp_drag: None,
             pic_rect: [0.0; 4],
             brush: 2.0,
+            feather: 50.0,
+            opacity: 100.0,
+            selected_stroke: None,
             cursor: None,
             stroke: Vec::new(),
             clone_src: None,
@@ -298,7 +307,7 @@ impl App {
 
     fn can_pick(&mut self) -> bool {
         if self.recipe.keystone_or_fisheye_on() {
-            self.say("Pick the white balance with Pitch, Yaw, Zoom and Fisheye at zero");
+            self.say("Pick the white balance with Pitch, Yaw, Zoom, Position and Fisheye at zero");
             return false;
         }
         true
@@ -313,7 +322,7 @@ impl App {
             self.finish_crop(true);
         }
         if self.recipe.keystone_or_fisheye_on() {
-            self.say("The Colour checker needs Pitch, Yaw, Zoom and Fisheye at zero");
+            self.say("The Colour checker needs Pitch, Yaw, Zoom, Position and Fisheye at zero");
             return;
         }
         if matches!(self.tools.mode, Mode::Heal(_)) {

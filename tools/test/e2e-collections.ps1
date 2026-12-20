@@ -45,7 +45,7 @@ Start-Sleep -Milliseconds 1200
 function GT { $gp.Refresh(); $gp.MainWindowTitle }
 function Inject([int]$vk, [int]$mods = 0, [int]$wait = 400) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
 function Typed([string]$s) { foreach ($c in $s.ToCharArray()) { [void][In]::PostMessage($script:win, 0x0102, [IntPtr][int]$c, [IntPtr]::Zero); Start-Sleep -Milliseconds 20 }; Start-Sleep -Milliseconds 200 }
-function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
 function Lines { if (Test-Path $lst) { @(Get-Content $lst) } else { @() } }
 
 # --- open the .lst from the address bar: it is a collection, not the folder it sits in
@@ -131,4 +131,6 @@ Check 'clean removes the missing line only' ((-not ((Lines) -contains $gone)) -a
 Check 'the other lines are all still there' ((Lines).Count -eq 4) ((Lines) -join ',')
 
 $gp.Kill(); Start-Sleep -Milliseconds 400
+Stop-Started
 Write-Host "pass=$script:pass fail=$script:fail"
+if ($script:fail) { exit 1 }

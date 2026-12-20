@@ -889,7 +889,8 @@ impl App {
             MENU_PLUGIN_FOLDER => {
                 let dir = nv_core::plugins::plugins_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                nv_win::shell::open_url(&dir.display().to_string());
+                // A folder, not a web address: open_url would do nothing with it.
+                nv_win::shell::open_folder(&dir);
             }
             MENU_PLUGIN_RELOAD => self.reload_plugins(),
             i if (MENU_PLUGIN..MENU_PLUGIN + 4096).contains(&i) => {

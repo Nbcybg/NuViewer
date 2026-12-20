@@ -77,6 +77,7 @@ $c = Disk-Left $pic
 Check 'flip: the left of the file is blue' (($c.B -gt 150) -and ($c.R -lt 80)) "$c"
 Check 'flip: the picture on screen follows (blue on the left)' (Blue-Left (Screen)) ((Screen) -join ',')
 Close-Viewer
+Stop-Started   # no leftover viewer before the gallery part
 
 Write-Host '--- the gallery ---'
 Make-Halves $pic
@@ -92,6 +93,7 @@ Check 'gallery: the file is 200 x 400' (($s[0] -eq 200) -and ($s[1] -eq 400)) ($
 $after = Screen
 Check 'gallery: the thumbnail follows the file (red on top)' (Red-Top $after) ($after -join ',')
 if (-not $gp.HasExited) { $gp.Kill() }
+Stop-Started
 
 Write-Host ("`n{0} passed, {1} failed" -f $script:pass, $script:fail)
 exit $(if ($script:fail -eq 0) { 0 } else { 1 })

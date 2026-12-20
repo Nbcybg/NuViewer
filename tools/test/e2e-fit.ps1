@@ -46,5 +46,6 @@ Check 'with the setting off, fit leaves a small picture at 100%' (InRange $w 55 
 Close-Viewer
 
 Write-Host ""
+Stop-Started
 Write-Host "passed $($script:pass), failed $($script:fail), skipped $($script:skip)"
 exit $(if ($script:fail -gt 0) { 1 } else { 0 })

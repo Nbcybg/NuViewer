@@ -85,6 +85,7 @@ try {
     Check 'rename: Ctrl+V pasted over the selection' ((Clip) -eq 'abc') (Clip)
     Inject $script:win 0x1B 0
     Close-Viewer
+    Stop-Started   # no leftover viewer before the editor part starts
 
     # ---- editor ----
     if (-not (Test-Path $Editor)) { Skip 'editor tests' "no $Editor" }
@@ -119,6 +120,7 @@ try {
     }
 } finally {
     Close-Viewer
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

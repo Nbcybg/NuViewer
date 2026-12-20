@@ -15,16 +15,17 @@ use nv_core::i18n as nv_text;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use textfile::{Encoding, LineEnd};
-use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT, HBRUSH, HFONT};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::core::{w, PCSTR, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject, GetTextExtentPoint32W, GetWindowDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DEFAULT_GUI_FONT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, TRANSPARENT};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_HOTLIGHT, ODS_SELECTED};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::RichEdit::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, SetWindowSubclass, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const APP: &str = "NuNote";
@@ -284,14 +285,22 @@ fn build_menu() -> HMENU {
         let sep = |m: HMENU| {
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         };
+        // Each top-level label is owner-drawn (painted in the skin's colours in WM_DRAWITEM); its text is kept as the
+        // item data and matched for Alt+letter (WM_SYSCHAR) and the keyboard (WM_MENUCHAR).
         let sub = |bar: HMENU, m: HMENU, text: &str| {
-            let _ = AppendMenuW(bar, MF_POPUP, m.0 as usize, PCWSTR(menu_text(text).as_ptr()));
+            let label = menu_text(text);
+            let ptr = BAR_LABELS.with(|l| {
+                let mut l = l.borrow_mut();
+                l.push(label);
+                l.last().map(|v| v.as_ptr()).unwrap_or(std::ptr::null())
+            });
+            let _ = AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, m.0 as usize, PCWSTR(ptr));
         };
         let file = CreatePopupMenu().unwrap_or_default();
         add(file, C_NEW, "&New\tCtrl+N");
-        add(file, C_OPEN, "&Open…\tCtrl+O");
+        add(file, C_OPEN, "&Openâ€¦\tCtrl+O");
         add(file, C_SAVE, "&Save\tCtrl+S");
-        add(file, C_SAVE_AS, "Save &as…\tCtrl+Shift+S");
+        add(file, C_SAVE_AS, "Save &asâ€¦\tCtrl+Shift+S");
         sep(file);
         add(file, C_EXIT, "E&xit\tAlt+F4");
         sub(bar, file, "&File");
@@ -304,10 +313,10 @@ fn build_menu() -> HMENU {
         add(edit, C_PASTE, "&Paste\tCtrl+V");
         add(edit, C_SELECT_ALL, "Select &all\tCtrl+A");
         sep(edit);
-        add(edit, C_FIND, "&Find…\tCtrl+F");
+        add(edit, C_FIND, "&Findâ€¦\tCtrl+F");
         add(edit, C_FIND_NEXT, "Find &next\tF3");
-        add(edit, C_REPLACE, "R&eplace…\tCtrl+H");
-        add(edit, C_GOTO, "&Go to line…\tCtrl+G");
+        add(edit, C_REPLACE, "R&eplaceâ€¦\tCtrl+H");
+        add(edit, C_GOTO, "&Go to lineâ€¦\tCtrl+G");
         sub(bar, edit, "&Edit");
         let view = CreatePopupMenu().unwrap_or_default();
         add(view, C_VIEW_SOURCE, "&Source (coloured)\tCtrl+1");
@@ -406,15 +415,14 @@ fn update_status(s: &State) {
         nv_text::tf("nunote.font_line", &[&nv_text::tr(s.lang.label()), &s.pt]),
     ];
     unsafe {
-        let widths = [0i32.max(0)];
-        let _ = widths;
         let mut rc = RECT::default();
         let _ = GetClientRect(s.hwnd, &mut rc);
         let w = rc.right;
         let edges = [w * 55 / 100, w * 80 / 100, -1i32];
         send(s.status, SB_SETPARTS, 3, edges.as_ptr() as isize);
-        for (i, p) in parts.iter().enumerate() {
-            let t = wide(p);
+        // Plain part texts: the bar is painted by status_proc, which reads them back with SB_GETTEXTW.
+        for (i, t) in parts.iter().enumerate() {
+            let t = wide(t);
             send(s.status, SB_SETTEXTW, i, t.as_ptr() as isize);
         }
         let t = wide(&title(s));
@@ -904,6 +912,47 @@ fn command(id: u16) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_NCPAINT | WM_NCACTIVATE => {
+            let r = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            unsafe { paint_menu_bar_gaps(hwnd) };
+            r
+        }
+        WM_MEASUREITEM => {
+            let m = unsafe { &mut *(lp.0 as *mut MEASUREITEMSTRUCT) };
+            if unsafe { measure_menu_item(hwnd, m) } {
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+        }
+        WM_DRAWITEM => {
+            let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
+            if unsafe { draw_menu_item(hwnd, d) } {
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+        }
+        WM_SYSCHAR => {
+            // Alt+letter: the owner-drawn bar has no text for Windows to match, so the menu is opened here.
+            if (lp.0 & (1 << 29)) != 0 {
+                if let Some(pos) = bar_mnemonic(hwnd, char::from_u32(wp.0 as u32).unwrap_or(' ')) {
+                    open_bar_menu(hwnd, pos);
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_MENUCHAR => {
+            // A letter typed while the bar has the keyboard: an owner-drawn bar has no text Windows could match.
+            let ch = char::from_u32((wp.0 & 0xFFFF) as u32).unwrap_or(' ');
+            if HMENU(lp.0 as *mut _) == unsafe { GetMenu(hwnd) } {
+                if let Some(pos) = bar_mnemonic(hwnd, ch) {
+                    return LRESULT((3 /* MNC_SELECT */ << 16) | pos as isize);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_SIZE => {
             with(|s| {
                 send(s.status, WM_SIZE, 0, 0);
@@ -997,6 +1046,304 @@ fn remember_window(hwnd: HWND) {
     nv_win::winpos::save(APP, hwnd);
 }
 
+/// The window frame (title bar, menu bar, popup menus) is drawn by Windows, in the system's light colours by default,
+/// while the editor is dark. uxtheme's app-mode switch (the undocumented ordinals 135 and 136 that nv-win's menus use
+/// too) makes it dark or light to match the skin. It must run before the first window is made: Windows decides a
+/// window's frame colours when it is created. On a Windows without these entry points nothing happens.
+fn app_mode(dark: bool) {
+    unsafe {
+        let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        // SetPreferredAppMode: 2 = force dark, 3 = force light.
+        if let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
+            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            f(if dark { 2 } else { 3 });
+        }
+        // FlushMenuThemes: menus already made take the new mode.
+        if let Some(f) = GetProcAddress(ux, PCSTR(136 as *const u8)) {
+            let f: unsafe extern "system" fn() = std::mem::transmute(f);
+            f();
+        }
+    }
+}
+
+/// The rest of the frame colouring, once the window exists: opt it into dark mode, give it the dark theme and a dark
+/// title bar (dwmapi attribute 20). On a Windows without them nothing happens and the frame stays as it was.
+fn frame_colours(hwnd: HWND, dark: bool) {
+    unsafe {
+        if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
+            // AllowDarkModeForWindow.
+            if let Some(f) = GetProcAddress(ux, PCSTR(133 as *const u8)) {
+                let f: unsafe extern "system" fn(HWND, i32) -> i32 = std::mem::transmute(f);
+                f(hwnd, 1);
+            }
+            if let Some(f) = GetProcAddress(ux, PCSTR(b"SetWindowTheme\0".as_ptr())) {
+                let f: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 = std::mem::transmute(f);
+                let name: Vec<u16> = (if dark { "DarkMode_Explorer" } else { "Explorer" }).encode_utf16().chain(std::iter::once(0)).collect();
+                f(hwnd, PCWSTR(name.as_ptr()), PCWSTR::null());
+            }
+        }
+        if let Ok(dwm) = LoadLibraryW(w!("dwmapi.dll")) {
+            if let Some(f) = GetProcAddress(dwm, PCSTR(b"DwmSetWindowAttribute\0".as_ptr())) {
+                let f: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 = std::mem::transmute(f);
+                let on: i32 = dark as i32;
+                // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 2004 and later; older ones ignore it).
+                f(hwnd, 20, &on as *const i32 as *const _, 4);
+            }
+        }
+        let _ = DrawMenuBar(hwnd);
+    }
+}
+
+// ---- the menu bar in the skin's colours -----------------------------------------------------------------------------------------
+// Windows paints the menu bar in the system's own colours whatever the app mode, and offers no owner-draw for the bar
+// itself (WM_UAHDRAWMENU only reaches windows with plain items). So every label is an owner-drawn menu item (WM_DRAWITEM)
+// and the strip around them is painted in WM_NCPAINT. The popup menus follow app_mode().
+
+/// A label as it is read: `&&` is a real ampersand, a single `&` marks the keyboard letter and is not drawn.
+fn plain_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '&' {
+            if it.peek() == Some(&'&') {
+                it.next();
+                out.push('&');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+unsafe fn fill_rect(dc: HDC, r: &RECT, hex: u32) {
+    let brush = CreateSolidBrush(rgb(hex));
+    FillRect(dc, r, brush);
+    let _ = DeleteObject(brush.into());
+}
+
+/// A font height scaled from 96 dpi to `dpi`, keeping its sign: a negative height is a character height and a
+/// positive one a cell height, so `.max(1)` on -12 would give a 1-pixel font. 0 means "a default size" and stays 0.
+fn scaled_font_height(height: i32, dpi: u32) -> i32 {
+    let dpi = dpi.max(96) as i32;
+    let scaled = height * dpi / 96;
+    if height < 0 {
+        scaled.min(-1)
+    } else if height > 0 {
+        scaled.max(1)
+    } else {
+        0
+    }
+}
+
+/// The font Windows uses for menus (scaled to this window's DPI), so the bar's text is measured and drawn alike.
+fn menu_font(hwnd: HWND) -> HFONT {
+    unsafe {
+        let mut ncm = NONCLIENTMETRICSW::default();
+        ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, Some(&mut ncm as *mut _ as *mut std::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() {
+            let mut lf = ncm.lfMenuFont;
+            lf.lfHeight = scaled_font_height(lf.lfHeight, GetDpiForWindow(hwnd));
+            return CreateFontIndirectW(&lf);
+        }
+        HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+    }
+}
+
+thread_local! {
+    /// The bar labels kept alive as the item data of the owner-drawn menu bar (UTF-16 with the "&").
+    static BAR_LABELS: RefCell<Vec<Vec<u16>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The text stored as an owner-drawn item's data (UTF-16, NUL ended).
+unsafe fn data_label(p: usize) -> String {
+    if p == 0 {
+        return String::new();
+    }
+    let s = p as *const u16;
+    let mut n = 0usize;
+    while *s.add(n) != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(s, n))
+}
+
+/// WM_MEASUREITEM for a bar label: as wide as its text plus a margin, as tall as the menu font plus a little.
+unsafe fn measure_menu_item(hwnd: HWND, m: &mut MEASUREITEMSTRUCT) -> bool {
+    if m.CtlType.0 != 1 {
+        return false; // ODT_MENU only
+    }
+    let text = plain_label(&data_label(m.itemData));
+    let font = menu_font(hwnd);
+    let dc = GetDC(Some(hwnd));
+    let old = SelectObject(dc, font.into());
+    let mut size = SIZE::default();
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+    SelectObject(dc, old);
+    ReleaseDC(Some(hwnd), dc);
+    if font != HFONT(GetStockObject(DEFAULT_GUI_FONT).0) {
+        let _ = DeleteObject(font.into());
+    }
+    let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    m.itemWidth = (size.cx as f32 + 22.0 * dpi) as u32;
+    m.itemHeight = (size.cy as f32 + 10.0 * dpi) as u32;
+    true
+}
+
+/// WM_DRAWITEM for a bar label, in the skin's colours; the highlight is the item under the pointer or with its menu open.
+unsafe fn draw_menu_item(hwnd: HWND, d: &DRAWITEMSTRUCT) -> bool {
+    if d.CtlType.0 != 1 {
+        return false;
+    }
+    let sk = nv_text::skin::current();
+    let text = plain_label(&data_label(d.itemData));
+    let hot = (d.itemState.0 & (ODS_SELECTED.0 | ODS_HOTLIGHT.0)) != 0;
+    fill_rect(d.hDC, &d.rcItem, if hot { sk.selection() } else { sk.panel });
+    let font = menu_font(hwnd);
+    let old = SelectObject(d.hDC, font.into());
+    SetBkMode(d.hDC, TRANSPARENT);
+    SetTextColor(d.hDC, rgb(sk.text));
+    let mut r = d.rcItem;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(d.hDC, &mut wide, &mut r, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    SelectObject(d.hDC, old);
+    if font != HFONT(GetStockObject(DEFAULT_GUI_FONT).0) {
+        let _ = DeleteObject(font.into());
+    }
+    true
+}
+
+/// The status bar's messages: its painting is taken over here, everything else is the control's.
+unsafe extern "system" fn status_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            paint_status_bar(hwnd, dc);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        // PrintWindow (the capture the e2e test uses) asks for the client through this, not through WM_PAINT.
+        WM_PRINTCLIENT => {
+            paint_status_bar(hwnd, HDC(wp.0 as *mut _));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1), // every pixel is painted in WM_PAINT
+        _ => DefSubclassProc(hwnd, msg, wp, lp),
+    }
+}
+
+/// The whole status bar in the skin's colours: panel behind everything, an edge line on top and between the parts, the
+/// part texts, and the size grip. The system control draws its frame, the borders around the parts and the grip in the
+/// theme's light colours whatever SB_SETBKCOLOR says (a light strip over the parts and a frame around each of them in
+/// the dark skin), so it never gets to paint itself.
+unsafe fn paint_status_bar(hwnd: HWND, dc: HDC) {
+    let sk = nv_text::skin::current();
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    fill_rect(dc, &rc, sk.panel);
+    fill_rect(dc, &RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + 1 }, sk.edge);
+    let parts = send(hwnd, SB_GETPARTS, 0, 0).max(0) as usize;
+    let font = send(hwnd, WM_GETFONT, 0, 0);
+    let font = if font != 0 { HFONT(font as *mut _) } else { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
+    let old = SelectObject(dc, font.into());
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, rgb(sk.text));
+    let mut buf = vec![0u16; 512];
+    for i in 0..parts {
+        let mut pr = RECT::default();
+        send(hwnd, SB_GETRECT, i, &mut pr as *mut RECT as isize);
+        if i > 0 {
+            fill_rect(dc, &RECT { left: pr.left, top: rc.top + 1, right: pr.left + 1, bottom: rc.bottom }, sk.edge);
+        }
+        let n = (send(hwnd, SB_GETTEXTW, i, buf.as_mut_ptr() as isize) & 0xFFFF) as usize;
+        let mut wide: Vec<u16> = buf[..n.min(buf.len())].to_vec();
+        let mut r = RECT { left: pr.left + 4, top: rc.top, right: pr.right, bottom: rc.bottom };
+        DrawTextW(dc, &mut wide, &mut r, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    }
+    SelectObject(dc, old);
+    // The size grip in its corner: three rows of dots, in the edge colour like the rest of the lines.
+    for row in 0..3 {
+        for dot in 0..=row {
+            fill_rect(dc, &RECT { left: rc.right - 4 - dot * 4, top: rc.bottom - 4 - row * 4, right: rc.right - 2 - dot * 4, bottom: rc.bottom - 2 - row * 4 }, sk.edge);
+        }
+    }
+}
+
+/// The strip around the owner-drawn labels (the padding and the rest of the bar) in the skin's panel colour, with its
+/// edge along the bottom. The system draws it light; this runs after it in WM_NCPAINT.
+unsafe fn paint_menu_bar_gaps(hwnd: HWND) {
+    let mut mbi = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+    if GetMenuBarInfo(hwnd, OBJECT_IDENTIFIER(-3) /* OBJID_MENU */, 0, &mut mbi).is_err() {
+        return;
+    }
+    let mut wr = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut wr);
+    let bar = RECT { left: mbi.rcBar.left - wr.left, top: mbi.rcBar.top - wr.top, right: mbi.rcBar.right - wr.left, bottom: mbi.rcBar.bottom - wr.top };
+    let dc = GetWindowDC(Some(hwnd));
+    let sk = nv_text::skin::current();
+    let mut left = bar.left;
+    for i in 1..=GetMenuItemCount(Some(GetMenu(hwnd))).max(0) {
+        let mut ib = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+        if GetMenuBarInfo(hwnd, OBJECT_IDENTIFIER(-3), i, &mut ib).is_err() {
+            continue;
+        }
+        let item_left = ib.rcBar.left - wr.left;
+        if item_left > left {
+            fill_rect(dc, &RECT { left, top: bar.top, right: item_left, bottom: bar.bottom }, sk.panel);
+        }
+        left = left.max(ib.rcBar.right - wr.left);
+    }
+    if left < bar.right {
+        fill_rect(dc, &RECT { left, top: bar.top, right: bar.right, bottom: bar.bottom }, sk.panel);
+    }
+    fill_rect(dc, &RECT { left: bar.left, top: bar.bottom - 1, right: bar.right, bottom: bar.bottom }, sk.edge);
+    // The default window procedure draws a light line just under the bar; it belongs to the skin too.
+    fill_rect(dc, &RECT { left: bar.left, top: bar.bottom, right: bar.right, bottom: bar.bottom + 1 }, sk.panel);
+    ReleaseDC(Some(hwnd), dc);
+}
+
+/// Open the bar's menu pos under its label and run the chosen command, as the system does for a normal bar.
+fn open_bar_menu(hwnd: HWND, pos: usize) {
+    unsafe {
+        let bar = GetMenu(hwnd);
+        let sub = GetSubMenu(bar, pos as i32);
+        if sub.is_invalid() {
+            return;
+        }
+        let mut mbi = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+        if GetMenuBarInfo(hwnd, OBJECT_IDENTIFIER(-3), pos as i32 + 1, &mut mbi).is_err() {
+            return;
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let id = TrackPopupMenu(sub, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, mbi.rcBar.left, mbi.rcBar.bottom, Some(0), hwnd, None);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)); // documented workaround so the menu dismisses cleanly
+        if id.0 != 0 {
+            let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(id.0 as usize), LPARAM(0));
+        }
+    }
+}
+/// The bar item whose `&` letter is `ch` (Alt+letter on an owner-drawn bar, where Windows has no text to match).
+fn bar_mnemonic(hwnd: HWND, ch: char) -> Option<usize> {
+    unsafe {
+        let bar = GetMenu(hwnd);
+        for i in 0..GetMenuItemCount(Some(bar)).max(0) {
+            let mut mii = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_DATA, ..Default::default() };
+            if GetMenuItemInfoW(bar, i as u32, true, &mut mii).is_err() {
+                continue;
+            }
+            let label = data_label(mii.dwItemData);
+            if let Some(at) = label.find('&') {
+                if label[at + 1..].chars().next().map(|c| c.to_ascii_lowercase()) == Some(ch.to_ascii_lowercase()) {
+                    return Some(i as usize);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     nv_win::portable::init();
     nv_core::i18n::init(&nv_core::settings::Settings::load().more.language, &nv_win::ui_language());
@@ -1013,6 +1360,8 @@ fn main() {
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // Before any window: the menu bar and the popup menus take the skin's light or dark colours from here.
+        app_mode(nv_text::skin::current().dark);
         let _ = LoadLibraryW(w!("Msftedit.dll"));
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
         let _ = InitCommonControlsEx(&icc);
@@ -1041,6 +1390,8 @@ fn main() {
         let edit = rich(ID_EDIT, false);
         let preview = rich(ID_PREVIEW, true);
         let status = CreateWindowExW(WINDOW_EX_STYLE(0), STATUSCLASSNAMEW, PCWSTR::null(), WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | SBARS_SIZEGRIP as u32), 0, 0, 0, 0, Some(hwnd), Some(HMENU(ID_STATUS as usize as *mut _)), Some(hinst.into()), None).unwrap_or_default();
+        // The status bar is painted in the skin's colours by status_proc, not by the control itself.
+        let _ = SetWindowSubclass(status, Some(status_proc), 0, 0);
         for r in [edit, preview] {
             send(r, EM_SETBKGNDCOLOR, 0, rgb(BG).0 as isize);
             send(r, EM_SETLIMITTEXT, 0, 0x7FFF_FFF0);
@@ -1053,6 +1404,7 @@ fn main() {
         let _ = dpi_scale(hwnd);
         DragAcceptFiles(hwnd, true);
         nv_win::set_main_window(hwnd);
+        frame_colours(hwnd, nv_text::skin::current().dark);
         APP_STATE.with(|s| {
             *s.borrow_mut() = Some(State { hwnd, edit, preview, status, menu, path: None, encoding: Encoding::Utf8, line_end: LineEnd::Crlf, lang: Lang::Plain, lang_auto: true, view: View::Source, wrap: false, pt: 11, find: String::new(), replace: String::new(), match_case: false, coloured_len: None });
         });
@@ -1109,7 +1461,7 @@ mod tests {
         assert_eq!(replace_text("Cat cat CAT", "cat", "dog", true), ("Cat dog CAT".to_string(), 1));
         assert_eq!(replace_text("aaa", "aa", "b", true), ("ba".to_string(), 1), "matches do not overlap");
         assert_eq!(replace_text("x", "", "y", true), ("x".to_string(), 0));
-        assert_eq!(replace_text("วันนี้ วันนี้", "วัน", "คืน", false), ("คืนนี้ คืนนี้".to_string(), 2));
+        assert_eq!(replace_text("à¸§à¸±à¸™à¸™à¸µà¹‰ à¸§à¸±à¸™à¸™à¸µà¹‰", "à¸§à¸±à¸™", "à¸„à¸·à¸™", false), ("à¸„à¸·à¸™à¸™à¸µà¹‰ à¸„à¸·à¸™à¸™à¸µà¹‰".to_string(), 2));
     }
 
     #[test]
@@ -1120,4 +1472,27 @@ mod tests {
         assert_eq!(auto_lang(Path::new(".gitignore")), Lang::Plain);
         assert_eq!(auto_lang(Path::new("notes")), Lang::Plain);
     }
+
+    #[test]
+    fn the_menu_font_scales_with_the_dpi_and_keeps_its_sign() {
+        assert_eq!(scaled_font_height(-12, 96), -12);
+        assert_eq!(scaled_font_height(-12, 144), -18, "a character height stays a character height");
+        assert_eq!(scaled_font_height(-12, 120), -15);
+        assert_eq!(scaled_font_height(10, 144), 15, "a cell height stays a cell height");
+        assert_eq!(scaled_font_height(-1, 96), -1, "never scaled to 0");
+        assert_eq!(scaled_font_height(1, 96), 1);
+        assert_eq!(scaled_font_height(0, 144), 0, "0 means a default size");
+        assert_eq!(scaled_font_height(-12, 0), -12, "a nonsense dpi falls back to 96");
+    }
+
+    #[test]
+    fn menu_labels_drop_the_marker_but_keep_real_ampersands() {
+        assert_eq!(plain_label("&File"), "File");
+        assert_eq!(plain_label("Save && exit"), "Save & exit");
+        assert_eq!(plain_label("No marker"), "No marker");
+        assert_eq!(plain_label("&"), "");
+    }
 }
+
+
+

@@ -2,6 +2,58 @@
 
 Notable changes to NuViewer, newest first. Details and measurements for each round of work are in `HANDOFF.md`.
 
+## 0.10.0-alpha2 - 2026-12-21
+
+### Added
+- **NuEditor: Position X / Y after Zoom and a Fisheye centre, and heal strokes you can manage.** The picture can be moved after Pitch / Yaw / Zoom (100 = half the canvas), the Fisheye distortion has a centre, and every heal / clone / remove stroke is listed in the Heal group with a feather slider, an on / off box and an x; old pair files keep their old soft edge, and each change is one undo step.
+- **NuEditor: each heal stroke has an opacity.** Every clone, heal, remove, patch and red-eye stroke is mixed with the picture under it by its own opacity (0 = nothing, 100% = the repair as it is), set with an Opacity slider beside Feather - for the next strokes or for the stroke picked in the list, whose row shows it ("Heal 3 · 60%") - and kept in the pair file, where old files read 100%; each change is one undo step.
+- **A Microsoft Store package (MSIX).** `tools\package-msix.ps1` builds it from the release programs; `docs/store.md` has the steps and the texts to paste. In the Store version Windows manages the file types and *Start NuQuick when I sign in*, and no camera driver is installed (that stays in the version from the website).
+- **A privacy policy**, `docs/privacy.md` (English and Thai): what the programs keep on your PC, what can use the Internet only when you start it, and how to delete everything. `docs/TRUST.md` now names every program NuViewer can start, including the two that download something when you ask for it (winget, Zadig).
+- **More columns in NuGallery's details view:** Dimensions, Length, FPS, Frames, Codec, Tags and Rating beside Size, Type and Modified. Right-click the header to show or hide them (kept for the next start), click a header to sort by it; a narrow window drops the less important ones. The details are read in the background, the rows on screen first; what is not known stays empty and sorts last, and online-only OneDrive files are not downloaded for it.
+- **NuGallery searches subfolders and the whole computer too.** A button at the search box chooses where: this folder (filters while you type, as before), this folder and its subfolders, or every fixed and removable drive. Results appear while the search runs, with the folder of each file; the status line counts folders and hits, `Esc` stops and keeps what was found, a second `Esc` or Back returns to the folder. Folders that cannot be opened are skipped and counted. Nothing is written to disk (no index), network drives are left out, and online-only files are not downloaded.
+- **Advanced search in NuGallery** (`Ctrl+Shift+F`, the Edit menu or the button at the search box): name words and words to leave out, types and extensions, size, date, dimensions and shape, rating, label, tags, and length, fps and codec for video and sound. All of them combine, and work in all three places to search; the status line shows what is in force, with a ✕ to clear it.
+- **A memory use choice in Settings (Viewer page):** *Low* keeps only the next picture ready (256 MB picture cache), *Balanced* (the new default) 2 ahead and 1 back (at most 768 MB), *Fast* the old 8 neighbours and recent pictures (the card's automatic size), and *Custom* Balanced with your own cache size in MB. The recently seen pictures kept in memory follow the same choice (none / a quarter / half of the cache), read mode keeps fewer spreads too, and a minimised viewer window gives every picture back except the one on screen (a slideshow or a video keeps running).
+
+### Fixed
+- **The Settings window drew its pages on top of each other** after a few page changes or after scrolling a page. Every page is drawn on a clean background now; `e2e-settings-size.ps1` compares each page with a clean picture of itself after many page orders (it looked at the wrong pixels before and missed this).
+- **A window that should come to the front stayed behind another program:** NuViewer, NuGallery, NuEditor and NuImporter hand the front to each other before the old window closes, also when the new program starts slowly or is already running.
+- **A maximized viewer opened from the gallery drew only in the top left corner**, the rest stayed black, until it was resized. The size change that arrives while the viewer starts is no longer lost.
+- **The viewer window turned white and stayed white when Windows restarted the graphics driver** (seen on one PC about 2 s after leaving fullscreen with *HDR output = float*). NuViewer makes a new graphics device by itself now and puts everything back: the picture with its zoom and turn, the panels, the film strip, a video at its position, a 3D model. When the driver stops twice within ten minutes while the HDR buffer is in use, HDR output is switched off until the next start (or until you change the setting).
+- **NuGallery, NuEditor and NuImporter come back after a graphics driver restart too.** NuGallery keeps its folder, selection, scroll position, search and preview; NuEditor keeps the open picture, every unsaved edit and the undo history, and writes nothing to disk for it; NuImporter keeps its session and goes on with the live picture. Each says once that the driver was restarted.
+- A `settings.ini` saved with a byte order mark (Notepad: "UTF-8 with BOM") no longer loses its first line.
+- **The scroll bar of the film strip in NuViewer can be used:** drag the thumb, or click above / below it to go a page. It was only a picture before.
+- **The menu bar follows the pointer:** with a menu open, moving over another title opens that one, and Left / Right do the same from the keyboard. A click that closes a menu no longer reaches the picture behind it (which could pan, zoom or go fullscreen). NuViewer, NuGallery and NuEditor.
+- **"Plugins folder" in NuViewer and NuGallery opens the folder.** The command did nothing before.
+- **NuEditor's histogram was empty when a picture was opened** (it appeared only after cycling `Y`): the graph measured before the GPU is ready is kept and uploaded as soon as it is, for Histogram, Parade and Vector alike.
+- **A gamma of 0 or less turned the whole picture black.** Every way of setting it (slider, typing, pair file, preset) is held at the lowest usable value (0.2).
+- **The key hints under Reset all / Save… in NuEditor were cut in half at 1280x800.** Both lines fit at every scale now.
+- **Saving a preset ignored the folder chosen in the dialog.** It saves where the dialog points (adding `.nupreset` when missing), asks before replacing an existing file, and a preset saved outside the presets folder still loads for the session.
+- **Exporting a TGA wider or taller than 65535 px wrote a broken file.** It is refused with an error, like JPEG already was.
+- **A picture that is not there opened as a black window in NuViewer.** Its folder opens on the first picture with the same error card a broken file gets, naming the file that was not found; Next / Previous carry on and any key dismisses it. An empty folder is a card ("No pictures here", drag pictures or Ctrl+O, G for NuGallery) instead of a black window, and the title is translated.
+- **The error card only points at `docs\error-codes.md` when that file is next to the program**, and the portable package ships it (the installer payload does not yet).
+- **The F1 help in NuViewer and NuGallery is readable now:** an opaque panel in the skin colour, a `key | what` table grouped by topic, wrapping text, a search box, and credits / licences on a second page (Tab, or C in the gallery) with the links still clickable.
+- **Keys pressed while help is open no longer act on the pictures behind it** (Delete, F2, Ctrl+X/V … are swallowed).
+- **E in the viewer says "NuEditor (nueditor.exe) was not found next to this program"** instead of opening a useless editor mock-up; the mock-up is gone.
+- **NuGallery unpacks every selected archive, not only the first.** They go one at a time (each asks its own password), a cancelled one is counted and the next goes on, and a summary toast says what was unpacked.
+- **The NuGallery menu says "Import photos… (NuImporter)"** - the ", mock-up" is gone.
+- **NuGallery's light skins:** the toolbar follows the skin's palette and the hint / toast boxes use the panel colour with readable text (Azure had dark buttons and grey on grey; the four checked skins measure 4.5:1 or better).
+- **Broken and empty files in NuGallery get a red ⚠ badge**, and the hover hint shows their error code and what it means (e.g. NV-3001) from the one decode attempt, not a new one per frame.
+- **A key override that clashed with another command's default is no longer dropped silently:** the user's key wins and the default that lost it is gone.
+- **A temporary read error can no longer empty the task queue.** Only "not found" means empty; otherwise NuTasks retries, and if the queue still cannot be read it says so and starts nothing instead of overwriting it. A damaged queue is kept as `queue.bad-<time>`.
+- **7-Zip exiting with 2 after writing some files is reported as a partial unpack** with 7-Zip's reason (a wrong password still says password) instead of counting as success.
+- **NuNote's menu bar follows the dark or light skin** instead of the system's light bar over the dark editor.
+- **The e2e-ux-extra submenu check no longer fails at menu scale 1.5 / 2.0.** It was the test (the real pointer could change the selected row), not the menu; it picks Zoom by its letter now, like section [2].
+- **The website shows 0.10.0-alpha1** on the front page and in its changelog.
+
+### Changed
+- **NuImporter no longer uses Canon's EDSDK.** Canon bodies go through the bundled libgphoto2 + WinUSB like every other brand, because EDSDK locks the camera to Canon's EOS Utility, so NuImporter could not use the camera while it was installed. A camera whose USB interface another driver holds now says that it needs the WinUSB driver.
+- **The file types list is a table:** the name of each format and its extensions stand in two columns, at the same place in every row, in Settings, in Setup and in *NuViewer file types*. Extensions are never cut in the middle (`.mp4 .m4v +26`), and resting the pointer on a row shows all of them.
+- **The Settings pages are tidier:** the same gap between all groups, two lines for texts that were cut off, the keys and the external programs in straight columns, what a file name may hold under its box ("You can use: {name} {time}"), and the tops of Thai letters in group titles are no longer cut.
+- **Thai Settings:** about 50 texts that had stayed English are translated (file types, canvas, HDR, 3D shading, filters, the list of keys), and the *Remove* button of the external programs reads เอาออก.
+- **NuGallery's details view reads name, type, size, date** (the type stood behind the size before). Sizes line up on the right, dimensions on the "×", fps and lengths on the decimal point, and there is always room between two columns.
+- **NuGallery's toolbar and Advanced search are lined up:** one gap between all buttons, buttons as wide as their text in every language (the Thai *Pin* did not fit), new icons for the three views, one grid for all fields of the search window, and "1 item" instead of "1 items".
+- **The new help, viewer, gallery and task texts are in the language files** (198 phrases with their Thai; the other languages fall back to English as before). One 3D help line that contains `=` is still English until it is reworded.
+
 ## 0.10.0-alpha1 - 2026-12-17
 
 ### Added

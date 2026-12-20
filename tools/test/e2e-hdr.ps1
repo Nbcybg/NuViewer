@@ -119,6 +119,7 @@ try {
     Check-Bands 'HDR output off: tone mapped as usual' 0
 }
 finally {
+    Stop-Started
     Close-Viewer
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
 }

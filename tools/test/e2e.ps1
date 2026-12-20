@@ -9,6 +9,7 @@ param(
     [string]$Exe,
     [string]$Setup
 )
+. (Join-Path $PSScriptRoot 'job.ps1')   # every program this script starts is closed when it ends
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -143,7 +144,7 @@ try {
             $closed = Wait-Until { $viewer.HasExited } 3000
             Check 'middle click (WM_MBUTTONUP, real click was blocked by another window) in the viewer closes it' ($null -ne $closed -and $viewer.HasExited)
         }
-    }
+    } else { Check 'real middle click in the viewer closes it' $false 'did not run: $win' }
     if ($viewer -and -not $viewer.HasExited) { $viewer.Kill() }
 
     Write-Host "`n[3] File-type chooser (nuviewer --associate): the check boxes"
@@ -165,7 +166,7 @@ try {
         Click $cancel.H
         $done = Wait-Until { $assocProc.HasExited } 5000
         Check 'Cancel closes the chooser without touching the registry' ($null -ne $done -and ((Real-State) -eq $realBefore))
-    }
+    } else { Check 'one check box per format (34)' $false 'did not run: $w' }
     if (-not $assocProc.HasExited) { $assocProc.Kill() }
 
     Write-Host "`n[4] Setup wizard: pick formats with the check boxes, then Install"
@@ -192,7 +193,7 @@ try {
         Check 'registered exactly WebP + Sony RAW (webp, arw, sr2, srf)' (($assoc -join ',') -eq '.arw,.sr2,.srf,.webp') ($assoc -join ',')
         Check 'earlier jpg/png/raf registration was replaced, not accumulated' (-not ($assoc -contains '.jpg'))
         Check 'an update never deletes shortcuts from the earlier install' (Test-Path "$startDir\NuViewer.lnk")
-    }
+    } else { Check 'wizard has 34 format boxes + 3 option boxes' $false 'did not run: $w' }
     if ($wiz -and -not $wiz.HasExited) { $wiz.Kill() }
 
     Write-Host "`n[5] Uninstall"
@@ -206,6 +207,8 @@ try {
 }
 finally {
     Stop-Mine
+    Stop-Started                 # the exes under test (interactive shell: no job object)
+    Stop-Started -Folder $sandbox   # the installed scratch copy
     Remove-Item $hk -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }

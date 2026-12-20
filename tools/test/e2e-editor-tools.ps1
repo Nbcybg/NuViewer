@@ -45,6 +45,9 @@ function Open-Editor([string]$file) {
     return ($null -ne $w)
 }
 function Ed-Title { $script:ed.Refresh(); $script:ed.MainWindowTitle }
+# One field of the state line in the title (NUEDITOR_TEST=1), e.g. scroll=25.
+function State([string]$key) { if ((Ed-Title) -match "$key=([^ \]]+)") { $Matches[1] } else { '' } }
+function Scroll { [double](State 'scroll') }
 function Client { $r = New-Object Et+RC; [void][Et]::GetClientRect($script:win, [ref]$r); $r }
 function Scale { [double][In]::GetDpiForWindow($script:win) / 96.0 }
 function Centre { $d = Scale; $c = Client; @([int](($c.R - 300.0 * $d) / 2), [int]($c.B / 2)) }
@@ -127,7 +130,8 @@ try {
     $pl = Panel-Left
     Click ([int]($pl + 60 * $d)) ([int](100 * $d))       # collapse Light (it starts open)
     Click ([int]($pl + 60 * $d)) ([int](281 * $d))       # the Curves header
-    $w = 300 * $d - 28 * $d; $areaL = $pl + 14 * $d; $areaT = (296 + 36) * $d
+    # The section's opening scrolls the panel; its content is drawn that much higher.
+    $w = 300 * $d - 28 * $d; $areaL = $pl + 14 * $d; $areaT = (296 + 36) * $d - (Scroll)
     $before = Win-Pixel $bgPoint[0] $bgPoint[1]
     Click ([int]($areaL + 0.5 * $w)) ([int]($areaT + 0.25 * 0.8 * $w))
     Start-Sleep -Milliseconds 400
@@ -141,9 +145,10 @@ try {
 
     # ---- hue wheel ----
     Press-Key 0x30   # 0 = reset all: the picker made the background neutral, so start again from red
-    Click ([int]($pl + 60 * $d)) ([int](281 * $d))       # collapse Curves
-    Click ([int]($pl + 60 * $d)) ([int](311 * $d))       # the Hue wheel header
-    $top = (326 + 26) * $d; $side = 170 * $d
+    Click ([int]($pl + 60 * $d)) ([int](281 * $d - (Scroll)))   # collapse Curves
+    Click ([int]($pl + 60 * $d)) ([int](311 * $d))              # the Hue wheel header
+    $s = Scroll
+    $top = (326 + 26) * $d - $s; $side = 170 * $d
     $cx = $pl + 150 * $d
     Click ([int]$cx) ([int]($top + 0.1 * $side))         # the ring at the top: the red band
     $rowTop = $top + $side + 8 * $d
@@ -155,6 +160,7 @@ try {
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     Stop-Editor
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

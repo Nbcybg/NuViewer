@@ -95,7 +95,7 @@ try {
         if ($png) {
             $im = [System.Drawing.Image]::FromFile($png.FullName); Check 'the snapshot is the full 320x240 frame' ($im.Width -eq 320 -and $im.Height -eq 240) "$($im.Width)x$($im.Height)"; $im.Dispose()
             Check 'its name carries the time of the frame (3 frames in = 120 ms)' ($png.Name -like '*00m00s120*') $png.Name
-        }
+        } else { Check 'the snapshot is the full 320x240 frame' $false 'did not run: $png' }
         Close-Viewer
     }
 
@@ -107,14 +107,16 @@ try {
     Check 'viewer opens' (Open-Viewer "$d\a.png")
     Hover 200 1; Hover 200 2
     $w = $script:viewer.MainWindowHandle
-    Click ($ScrW - 12) 8
+    Btn-Down ($ScrW - 12) 8   # it closes on the press: the window may be gone before the release
+    $script:viewer.Refresh(); if (-not $script:viewer.HasExited) { try { Btn-Up ($ScrW - 12) 8 } catch {} }
     $gone = Wait-Until { $script:viewer.Refresh(); $script:viewer.HasExited } 4000
     Check 'the x button at the right end closes the viewer' ($true -eq $gone)
     Close-Viewer
     Check 'viewer opens again' (Open-Viewer "$d\a.png")
     Hover 200 1; Hover 20 2
     $before = @(Get-Process nugallery -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    Click 14 8
+    Btn-Down 14 8
+    $script:viewer.Refresh(); if (-not $script:viewer.HasExited) { try { Btn-Up 14 8 } catch {} }
     $gone = Wait-Until { $script:viewer.Refresh(); $script:viewer.HasExited } 4000
     Check 'the < button leaves the viewer' ($true -eq $gone)
     $g = Wait-Until { Get-Process nugallery -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | Select-Object -First 1 } 8000
@@ -122,6 +124,7 @@ try {
     if ($g) { $started += $g }
     Close-Viewer
     if ($g) { try { $g.Kill() } catch {} }
+    Stop-Started   # the gallery the viewer handed over to may still be there; the next part wants a fresh viewer
 
     # ================================================================================================
     Write-Host "`n[4] JSON and new 3D formats in the viewer"
@@ -158,7 +161,7 @@ try {
         [void][In]::PostMessage($w, 0x0111, [IntPtr]2, [IntPtr]::Zero)
         [void]$p.WaitForExit(4000)
         if (-not $p.HasExited) { $p.Kill() }
-    }
+    } else { Check 'the sidebar has its 14 owner-drawn entries' $false 'did not run: $w' }
     $lang = Sub-Dir 'langdir'
     Copy-Item (Join-Path $root 'crates\nv-text\lang\th.txt') "$lang\th.txt"
     $env:NUVIEWER_LANG_DIR = $lang
@@ -210,14 +213,14 @@ try {
             }
             Check 'with its colours and size' ($null -ne $hit)
             Close-Importer $w $p
-        }
+        } else { Check 'the pasted clipboard picture reaches the destination folder' $false 'did not run: $w' }
         if (-not $p.HasExited) { $p.Kill() }
         # a screenshot of the whole screen, started the way NuQuick's hot key starts it
         Get-ChildItem $out -Filter 'Screenshot*' | Remove-Item -Force
         $p = Start-Process $imp -ArgumentList '--shot', 'full' -PassThru
         $f = Wait-Until { Get-ChildItem $out -Filter 'Screenshot*.png' -ErrorAction SilentlyContinue | Select-Object -First 1 } 12000
         Check '--shot full saves a screenshot' ($null -ne $f)
-        if ($f) { $im = [System.Drawing.Image]::FromFile($f.FullName); Check 'it is as big as the screen' ($im.Width -ge $ScrW -and $im.Height -ge $ScrH) "$($im.Width)x$($im.Height) vs ${ScrW}x$ScrH"; $im.Dispose() }
+        if ($f) { $im = [System.Drawing.Image]::FromFile($f.FullName); Check 'it is as big as the screen' ($im.Width -ge $ScrW -and $im.Height -ge $ScrH) "$($im.Width)x$($im.Height) vs ${ScrW}x$ScrH"; $im.Dispose() } else { Check 'it is as big as the screen' $false 'did not run: $f' }
         $w = Window-Of $p '*NuImporter*' 8000
         if ($w) { Close-Importer $w $p } elseif (-not $p.HasExited) { $p.Kill() }
         # a PowerPoint file (a zip with a picture in ppt/media)
@@ -257,13 +260,14 @@ try {
         } else { Check 'importer opens for the tether' $false }
         if (-not $p.HasExited) { $p.Kill() }
         Remove-Item Env:\NUIMPORTER_TETHER_DIR
-        Remove-Item Env:\NUVIEWER_SETTINGS
+        $env:NUVIEWER_SETTINGS = Join-Path $script:defaultState 'settings.ini'   # never your real settings
     }
 }
 finally {
     Close-Viewer
+    Stop-Started
     $env:LOCALAPPDATA = $realLocal; $env:APPDATA = $realApp
-    Remove-Item Env:\NUVIEWER_SETTINGS -ErrorAction SilentlyContinue
+    $env:NUVIEWER_SETTINGS = Join-Path $script:defaultState 'settings.ini'   # never your real settings
     try { Remove-Item $sandbox -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     Write-Host "`n$script:pass passed, $script:fail failed, $script:skip skipped"
     if ($script:fail -gt 0) { exit 1 }

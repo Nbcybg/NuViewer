@@ -43,7 +43,7 @@ $script:win = Wait-Until { $gp.Refresh(); if ($gp.MainWindowHandle -ne 0 -and $g
 Start-Sleep -Milliseconds 1200
 function GT { $gp.Refresh(); $gp.MainWindowTitle }
 function Inject([int]$vk, [int]$mods = 0, [int]$wait = 500) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
-function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
 function Form-Wait { Wait-Until { $f = [Top]::Of($gp.Id, 'NuViewerForm'); if ($f -ne [IntPtr]::Zero) { $f } } 8000 }
 function Ctl([IntPtr]$form, [int]$id) { [In]::Children($form) | Where-Object { $_.Id -eq $id } | Select-Object -First 1 }
 function Press([IntPtr]$form, [int]$id) { $c = Ctl $form $id; [void][In]::PostMessage($c.H, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 700 }
@@ -68,15 +68,17 @@ if ($f) {
     Check 'it previews the whole group' ($rows -eq 3) "rows=$rows"
     $sel = [In]::SendMessage($list, 0x0188, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     Check 'the keeper is highlighted in the list' ($sel -ge 0) "selected=$sel"
-    # Picking a row by hand switches the rule to Manual (the last entry).
-    [void][In]::SendMessage($list, 0x0186, [IntPtr]0, [IntPtr]::Zero)                     # LB_SETCURSEL
+    # Picking a row by hand switches the rule to Manual (the last entry). Pick a row that is not the
+    # keeper: choosing the row already kept changes nothing, so the rule would stay as it was.
+    $pick = ([int]$sel + 1) % [math]::Max([int]$rows, 1)
+    [void][In]::SendMessage($list, 0x0186, [IntPtr]$pick, [IntPtr]::Zero)                 # LB_SETCURSEL
     [void][In]::SendMessage($f, 0x0111, [IntPtr](11 -bor (1 -shl 16)), [IntPtr]$list)      # WM_COMMAND, LBN_SELCHANGE
     Start-Sleep -Milliseconds 300
     $combo = (Ctl $f 10).H
     $rule = [In]::SendMessage($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()   # CB_GETCURSEL
     Check 'picking a row by hand switches to Manual' ($rule -eq 5) "rule=$rule"
     Press $f 1
-}
+} else { Check 'it previews the whole group' $false 'did not run: $f' }
 [void](Wait-Until { (Files) -eq 2 } 15000)
 Start-Sleep -Milliseconds 700
 Check 'the rest went to the Recycle Bin' ((Files) -eq 2) "files=$((Get-ChildItem $root -File).Name -join ',')"
@@ -107,4 +109,6 @@ $back = Wait-Until { $x = Get-ChildItem $root -Filter '*.xmp' | Select-Object -F
 Check 'Ctrl+Z takes the reject marks back' ($back -ne $null)
 
 $gp.Kill(); Start-Sleep -Milliseconds 400
+Stop-Started
 Write-Host "pass=$script:pass fail=$script:fail"
+if ($script:fail) { exit 1 }

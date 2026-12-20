@@ -53,6 +53,9 @@ pub struct MediaPv {
     pub muted: bool,
     /// A frame of the video is on the GPU (until then the poster shows).
     pub got_frame: bool,
+    /// The newest frame taken from the player, kept so a lost device can put it back at once: a paused (or
+    /// ended) video sends no new one.
+    pub last: Option<Image>,
 }
 
 /// Where the controls of a video sit in the preview box `r`: a strip along its bottom.
@@ -89,6 +92,8 @@ pub struct Anim {
     pub index: usize,
     pub playing: bool,
     pub label: String,
+    /// After a loss the frames are decoded again: the frame to come back to, and whether it is back yet.
+    pub resume: Option<usize>,
 }
 
 /// What the model's render thread is asked: where to look from and how big to draw.
@@ -382,6 +387,52 @@ impl App {
     pub fn pv_begin(&mut self, id: u64, path: PathBuf, kind: Kind, ext: &str) {
         self.pv_drop_textures();
         self.pv = Preview::new(Some(id));
+        self.pv_start_frames(id, path, kind, ext);
+    }
+
+    /// What a lost graphics device took from the preview: the textures are gone but their state stays. The
+    /// animation's frames are decoded again (they were only on the card), the video keeps its player, the
+    /// model is drawn again and the sharper picture is decoded again when zoomed.
+    pub fn pv_after_loss(&mut self) {
+        if let Some(a) = self.pv.anim.as_mut() {
+            // Come back to the frame that was showing; the frames are decoded again.
+            a.resume = Some(a.index.min(a.keys.len().saturating_sub(1)));
+            a.keys.clear();
+            a.delays.clear();
+        }
+        // The newest video frame is kept in RAM: put it back at once. A paused (or ended) player sends no new
+        // one, and the player itself is not touched, so nothing starts playing.
+        if let Some(id) = self.pv.id {
+            if let Some(m) = self.pv.media.as_mut() {
+                m.got_frame = false;
+            }
+            if let Some(img) = self.pv.media.as_mut().and_then(|m| m.last.take()) {
+                let ok = self.renderer.as_mut().map(|r| r.upload_thumb(media_key(id), &img).is_ok()).unwrap_or(false);
+                if let Some(m) = self.pv.media.as_mut() {
+                    m.got_frame = ok;
+                    m.last = Some(img);
+                }
+            }
+        }
+        if self.pv.mesh.is_some() {
+            self.pv_render_mesh();
+        }
+        self.pv.big_ready = false;
+        self.pv.big_asked = false;
+        if self.pv.zoom > 1.3 {
+            self.pv_ask_big();
+        }
+        // The animation frames are asked for again, without touching the zoom / pan / orbit.
+        if self.pv.anim.is_some() {
+            if let Some(e) = self.pv.id.and_then(|id| self.listing.iter().find(|e| e.id == id)) {
+                let (id, path, kind, ext) = (e.id, e.path.clone(), e.kind, e.ext.clone());
+                self.pv_start_frames(id, path, kind, &ext);
+            }
+        }
+    }
+
+    /// Start the frames (animation, sequence), the player (video, sound) or the model picture of an item.
+    fn pv_start_frames(&mut self, id: u64, path: PathBuf, kind: Kind, ext: &str) {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let fps = self.settings.fps.clamp(1, 60);
         if let Some(files) = self.listing.sequence_files(id) {
@@ -438,7 +489,7 @@ impl App {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let src = nv_codecs::media::media_kind_of(&path);
         let path2 = path.clone();
-        self.pv.media = Some(MediaPv { player: None, loading: true, error: None, has_video: !matches!(src, Some(nv_codecs::media::MediaKind::Audio)), duration: 0, volume: 0.8, muted: false, got_frame: false });
+        self.pv.media = Some(MediaPv { player: None, loading: true, error: None, has_video: !matches!(src, Some(nv_codecs::media::MediaKind::Audio)), duration: 0, volume: 0.8, muted: false, got_frame: false, last: None });
         std::thread::spawn(move || {
             // A professional clip is played from the proxy beside it; the sounds of MIDI files from their rendered WAV.
             let source = match src {
@@ -501,11 +552,12 @@ impl App {
             }
             let img = Image::new(f.width, f.height, rgba);
             let img = if f.width.max(f.height) > PLAYER_EDGE { nv_codecs::downscale(&img, PLAYER_EDGE) } else { img };
-            if let Some(r) = self.renderer.as_mut() {
-                if r.upload_thumb(media_key(id), &img).is_ok() && !m.got_frame {
-                    m.got_frame = true;
-                    got_first = true;
-                }
+            let uploaded = self.renderer.as_mut().map(|r| r.upload_thumb(media_key(id), &img).is_ok()).unwrap_or(false);
+            // Kept even when the upload failed: a lost device puts the newest frame back when it returns.
+            m.last = Some(img);
+            if uploaded && !m.got_frame {
+                m.got_frame = true;
+                got_first = true;
             }
             nv_win::invalidate(self.hwnd);
         }
@@ -536,7 +588,7 @@ impl App {
             return; // the focus has moved on
         }
         let Some(r) = self.renderer.as_mut() else { return };
-        let a = self.pv.anim.get_or_insert_with(|| Anim { keys: Vec::new(), delays: Vec::new(), total, index: 0, playing: true, label });
+        let a = self.pv.anim.get_or_insert_with(|| Anim { keys: Vec::new(), delays: Vec::new(), total, index: 0, playing: true, label, resume: None });
         let k = frame_key(id, a.keys.len());
         if r.upload_thumb(k, &img).is_err() {
             return;
@@ -544,6 +596,13 @@ impl App {
         a.keys.push(k);
         a.delays.push(delay);
         a.total = total;
+        // The frame the loss interrupted is back: carry on from it (playing or paused as it was).
+        if let Some(want) = a.resume {
+            if a.keys.len() > want {
+                a.index = want;
+                a.resume = None;
+            }
+        }
         let first = a.keys.len() == 1;
         if first {
             nv_win::set_timer(self.hwnd, TIMER_PREVIEW, delay.max(20));
@@ -579,9 +638,14 @@ impl App {
             return;
         }
         if let Some(r) = self.renderer.as_mut() {
-            if r.upload_thumb(big_key(id), &img).is_ok() {
-                self.pv.big_ready = true;
-                nv_win::invalidate(self.hwnd);
+            match r.upload_thumb(big_key(id), &img) {
+                Ok(()) => {
+                    self.pv.big_ready = true;
+                    nv_win::invalidate(self.hwnd);
+                }
+                // The card is gone, not the picture: ask for the sharper one again once it is back.
+                Err(_) if r.is_lost() => self.pv.big_asked = false,
+                Err(_) => {}
             }
         }
     }
@@ -628,6 +692,18 @@ impl App {
         if !a.playing || a.keys.is_empty() {
             nv_win::kill_timer(self.hwnd, TIMER_PREVIEW);
             return;
+        }
+        if let Some(want) = a.resume {
+            if a.keys.len() <= want {
+                // The frames are still coming back after a loss: show the newest one there is and look again
+                // shortly (never a blank box, never keys[want] out of range).
+                a.index = a.keys.len() - 1;
+                nv_win::set_timer(self.hwnd, TIMER_PREVIEW, 50);
+                nv_win::invalidate(self.hwnd);
+                return;
+            }
+            a.index = want;
+            a.resume = None;
         }
         a.index = (a.index + 1) % a.keys.len();
         let wait = a.delays.get(a.index).copied().unwrap_or(40).max(20);
@@ -736,6 +812,7 @@ impl App {
                     }
                 } else if contains(bar.prev, x, y) || contains(bar.next, x, y) {
                     a.playing = false;
+                    a.resume = None; // the user chose a frame: stop holding for the one from before the loss
                     nv_win::kill_timer(self.hwnd, TIMER_PREVIEW);
                     let n = a.keys.len().max(1);
                     a.index = if contains(bar.prev, x, y) { (a.index + n - 1) % n } else { (a.index + 1) % n };
@@ -791,6 +868,7 @@ impl App {
         let bar = anim_bar(rect, self.dpi);
         if let Some(a) = self.pv.anim.as_mut() {
             let t = ((x - bar.track[0]) / (bar.track[2] - bar.track[0]).max(1.0)).clamp(0.0, 1.0);
+            a.resume = None; // the user chose a frame: stop holding for the one from before the loss
             a.index = (t * (a.keys.len().saturating_sub(1)) as f32).round() as usize;
         }
     }

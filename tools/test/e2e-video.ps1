@@ -62,5 +62,6 @@ foreach ($c in $clips) {
     Close-Viewer
 }
 Write-Host ""
+Stop-Started
 Write-Host "passed $($script:pass), failed $($script:fail), skipped $($script:skip)"
 exit $(if ($script:fail -gt 0) { 1 } else { 0 })

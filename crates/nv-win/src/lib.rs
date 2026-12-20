@@ -10,6 +10,7 @@ pub mod instance;
 pub mod menu;
 pub mod menubar;
 pub mod openwith;
+pub mod package;
 pub mod picview;
 pub mod portable;
 pub mod progress;
@@ -432,6 +433,16 @@ struct Missed {
     paint: bool,
     /// A close that came while a modal form had the handler busy: done when the form is gone.
     close: bool,
+    /// The window changed size while the handler was busy: `reveal` maximizing the window from inside the first paint does
+    /// that, and a dialog can be open while the user drags an edge. Without it the frames keep the old size (a maximized
+    /// viewer drew its picture in the top left corner of a 1125x740 render target). Only the latest size matters: it is
+    /// read from the window when replayed.
+    resize: bool,
+    /// The window moved to a monitor with another DPI while the handler was busy.
+    dpi: bool,
+    /// The left button was let go (or the mouse capture was lost) while the handler was busy: a press that opened a menu
+    /// or a dialog would otherwise leave the program believing the button is still down.
+    mouse_up: bool,
 }
 
 impl Missed {
@@ -440,6 +451,9 @@ impl Missed {
             Event::User => self.wake = true,
             Event::Paint => self.paint = true,
             Event::Close => self.close = true,
+            Event::Resize { .. } => self.resize = true,
+            Event::Dpi(_) => self.dpi = true,
+            Event::MouseUp => self.mouse_up = true,
             _ => {}
         }
     }
@@ -561,6 +575,33 @@ pub fn set_timer(hwnd: HWND, id: u32, ms: u32) {
     }
 }
 
+/// Pump this thread's messages until `done` says so, for at most `limit`: a short wait inside an event handler that keeps
+/// the window alive (and lets another program it just started come up). Returns whether `done` became true. A WM_QUIT
+/// (the user closed the window meanwhile) ends the wait and is put back for the main loop.
+pub fn wait_pumping(limit: std::time::Duration, mut done: impl FnMut() -> bool) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if started.elapsed() >= limit {
+            return false;
+        }
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    return false;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
 static DEFER_SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SHOW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SHOW_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -583,6 +624,9 @@ pub fn reveal(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(Some(hwnd), REVEAL_TIMER);
         let _ = ShowWindow(hwnd, if SHOW_MAXIMIZED.load(std::sync::atomic::Ordering::Relaxed) { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        // Showing alone does not always bring it to the front (the gallery that started us may still own the
+        // foreground): take the front, or at least the top of the z-order. Its size change is replayed afterwards.
+        instance::bring_to_front(hwnd);
         let _ = UpdateWindow(hwnd);
     }
     if is_fullscreen() {
@@ -870,35 +914,78 @@ fn hi_i16(l: isize) -> i32 {
     ((l >> 16) & 0xFFFF) as u16 as i16 as i32
 }
 
+/// Run one event in the handler. A panic must not unwind through the extern "system" frame: it is caught, reported
+/// and the window is marked dead (everything after it is ignored while it closes).
+fn run_handler(hwnd: HWND, st: &mut State, ev: Event) {
+    st.busy = true;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.handler)(ev)));
+    st.busy = false;
+    if outcome.is_err() {
+        st.dead = true;
+        crash::fatal(hwnd);
+    }
+}
+
+/// Handle what came in while the handler was busy, now that it is free, in the order that matters: the latest size
+/// first (a paint would otherwise draw at the old one), then the end of a drag that was not seen, then the rest as
+/// before. A replay runs the handler like any event; what comes in during it is noted again and taken up by the next
+/// round of this loop (never by recursion).
+fn replay_missed(hwnd: HWND, st: &mut State) {
+    loop {
+        let missed = std::mem::take(&mut st.missed);
+        if st.dead || missed == Missed::default() {
+            return;
+        }
+        if missed.resize || missed.dpi {
+            // The size the window has now, not the one a dropped message carried: only the latest matters. Minimised,
+            // GetClientRect says nothing useful and there is nothing to lay out; the restore sends its own WM_SIZE.
+            let minimized = unsafe { IsIconic(hwnd).as_bool() };
+            if missed.resize && !minimized {
+                let (width, height) = client_size(hwnd);
+                run_handler(hwnd, st, Event::Resize { width, height });
+            }
+            if missed.dpi && !st.dead {
+                run_handler(hwnd, st, Event::Dpi(dpi_scale(hwnd)));
+            }
+            if st.dead {
+                return;
+            }
+        }
+        if missed.mouse_up {
+            run_handler(hwnd, st, Event::MouseUp);
+            if st.dead {
+                return;
+            }
+        }
+        if missed.wake {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(0), LPARAM(0));
+            }
+        }
+        if missed.paint {
+            invalidate(hwnd);
+        }
+        if missed.close {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
     // Returns whether the handler actually ran (false while it is busy, e.g. inside a modal dialog, or before it exists).
     let dispatch = |ev: Event| -> bool {
         if let Some(st) = state_ptr.as_mut() {
             if !st.busy && !st.dead {
-                st.busy = true;
-                // A panic must not unwind through this extern "system" frame: catch it, report it, close cleanly.
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.handler)(ev)));
-                st.busy = false;
-                if outcome.is_err() {
-                    st.dead = true;
-                    crash::fatal(hwnd);
-                } else {
-                    // Ask again for what came in meanwhile, now that it can be handled.
-                    let missed = std::mem::take(&mut st.missed);                    if missed.wake {
-                        let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(0), LPARAM(0));
-                    }
-                    if missed.paint {
-                        invalidate(hwnd);
-                    }
-                    if missed.close {
-                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                    }
-                }
+                run_handler(hwnd, st, ev);
+                replay_missed(hwnd, st);
                 return true;
             }
             if !st.dead {
-                st.missed.note(&ev);            }
+                st.missed.note(&ev);
+            }
         }
         false
     };
@@ -1187,16 +1274,37 @@ mod click_tests {
     use super::{close_action, triple_within, CloseAction, Event, Missed};
 
     #[test]
-    fn only_wake_ups_and_repaints_are_remembered_while_busy() {
+    fn only_what_must_not_be_lost_is_remembered_while_busy() {
+        let mut m = Missed::default();
+        m.note(&Event::Timer(1));
+        m.note(&Event::Key(65));
+        m.note(&Event::MouseDown { x: 1, y: 2, ctrl: false });
+        assert_eq!(m, Missed::default(), "timers and ordinary input are not replayed");
+        m.note(&Event::User);
+        m.note(&Event::User);
+        assert_eq!(m, Missed { wake: true, ..Missed::default() }, "asked once however often it came");
+        m.note(&Event::Paint);
+        assert_eq!(m, Missed { wake: true, paint: true, ..Missed::default() });
+    }
+
+    #[test]
+    fn a_resize_while_busy_is_remembered_once() {
+        let mut m = Missed::default();
+        m.note(&Event::Resize { width: 100, height: 50 });
+        m.note(&Event::Resize { width: 2000, height: 1075 });
+        // The size itself is not kept: the replay reads the window's client size, so only the latest can be delivered.
+        assert_eq!(m, Missed { resize: true, ..Missed::default() });
+        m.note(&Event::Dpi(1.5));
+        assert_eq!(m, Missed { resize: true, dpi: true, ..Missed::default() });
+    }
+
+    #[test]
+    fn a_mouse_up_while_busy_is_remembered_once() {
+        // A press whose handler opens a menu: the release (and the capture change) come while the menu runs.
         let mut m = Missed::default();
         m.note(&Event::MouseUp);
-        m.note(&Event::Timer(1));
-        assert_eq!(m, Missed::default(), "input and timers are not replayed");
-        m.note(&Event::User);
-        m.note(&Event::User);
-        assert_eq!(m, Missed { wake: true, paint: false, close: false });
-        m.note(&Event::Paint);
-        assert_eq!(m, Missed { wake: true, paint: true, close: false });
+        m.note(&Event::MouseUp);
+        assert_eq!(m, Missed { mouse_up: true, ..Missed::default() }, "one replay is enough, the handler's MouseUp is idempotent");
     }
 
     #[test]
@@ -1233,11 +1341,57 @@ mod display_profile_tests {
     }
 }
 
+#[cfg(test)]
+mod ui_language_tests {
+    #[test]
+    fn ui_language_is_the_first_preferred_ui_language() {
+        let tag = super::ui_language();
+        // A language tag: "xx" or "xx-YY" ("zh-Hans-CN" too): parts of letters and digits, none empty.
+        assert!(!tag.is_empty());
+        assert!(tag.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric())), "not a language tag: {tag}");
+        // The display language, not the regional format: the first entry of the user's preferred UI languages.
+        use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+        let (mut count, mut len) = (0u32, 0u32);
+        let mut buf = [0u16; 85 * 8];
+        let ok = unsafe {
+            GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len).is_ok()
+                && len as usize <= buf.len()
+                && GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len).is_ok()
+        };
+        if ok {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            assert_eq!(tag, String::from_utf16_lossy(&buf[..n]));
+        }
+        // Else Windows has no preferred UI language list on this machine and the function falls back to
+        // GetUserDefaultUILanguage: there is no tag to compare it with, and the shape check above is all a test can pin.
+    }
+}
+
 /// The Windows display language as a tag ("en-US", "th-TH"): what `language = auto` follows.
 pub fn ui_language() -> String {
-    use windows::Win32::Globalization::GetUserDefaultLocaleName;
-    let mut buf = [0u16; 85];
-    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    use windows::Win32::Globalization::{GetUserDefaultUILanguage, GetUserPreferredUILanguages, LCIDToLocaleName, MUI_LANGUAGE_NAME};
+    // The user's display language, not the regional format (dates, numbers, currency) that GetUserDefaultLocaleName gives:
+    // on a PC with an English Windows and a Thai format the programs must open in English.
+    let mut count = 0u32;
+    let mut len = 0u32;
+    let first = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut len).ok().and_then(|_| {
+            // The buffer holds NUL-ended names one after another: the first one is the language in use.
+            let mut buf = vec![0u16; len as usize];
+            GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len)
+                .ok()
+                .and_then(|_| {
+                    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+                    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+                })
+        })
+    };
+    if let Some(tag) = first {
+        return tag;
+    }
+    // A Windows without a preferred UI language list: the default UI language id, then its name.
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut buf), 0) };
     if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { "en".to_string() }
 }
 

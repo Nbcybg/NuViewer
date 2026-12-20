@@ -68,11 +68,13 @@ Check 'and the list is 4 pictures again' ((Pos) -match '/4$') (Title)
 Inject 0x51 $SHIFT
 Check 'Shift+Q again: separate (5 pictures)' ((Pos) -match '/5$') (Title)
 Close-Viewer
+Stop-Started   # a viewer left over would answer for the next one
 
 Write-Host "Plug-in decoder"
 $ok = Open-Viewer (Join-Path $work 'x.zzz')
 Check 'a .zzz file opens through the plug-in' ($ok -and ((Title) -match '40x30')) (Title)
 Close-Viewer
+Stop-Started
 
 Write-Host ""
 Write-Host "passed $($script:pass), failed $($script:fail), skipped $($script:skip)"

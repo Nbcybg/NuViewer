@@ -219,7 +219,13 @@ impl App {
                     self.changed();
                 }
             }
-            Target::Num(n) => self.num_set_free(n, v),
+            Target::Num(n) => {
+                // A typed feather or opacity of the picked stroke is one undo step, like the slider's.
+                if n.is_stroke_slider() && self.selected_stroke().is_some() && (v - self.num_get(n)).abs() > 1e-6 {
+                    self.snapshot();
+                }
+                self.num_set_free(n, v);
+            }
         }
     }
 

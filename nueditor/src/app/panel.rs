@@ -24,6 +24,10 @@ pub const GROUP_FILM: usize = 6;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Num {
     Brush,
+    /// Heal brush feather (the next stroke's, or the picked stroke's).
+    Feather,
+    /// Heal stroke opacity (the next stroke's, or the picked stroke's).
+    Opacity,
     Quality,
     SizeValue,
     Colours,
@@ -31,6 +35,13 @@ pub enum Num {
     RemoveBg,
     MarkSize,
     MarkOpacity,
+}
+
+impl Num {
+    /// Heal sliders that change the picked stroke (an undo step) when one is picked, else the next stroke's look.
+    pub(super) fn is_stroke_slider(self) -> bool {
+        matches!(self, Num::Feather | Num::Opacity)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +80,8 @@ pub enum What {
     Btn(Btn),
     Preset(usize),
     Tools,
+    /// One row of the Heal group's stroke list (index into `recipe.retouch`, oldest first).
+    Stroke(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,7 +94,7 @@ pub struct Item {
 
 /// The retouch tools of the strip, in order.
 pub const TOOL_KINDS: [(RetouchKind, &str, &str); 5] = [
-    (RetouchKind::Clone, "Clone", "K"),
+    (RetouchKind::Clone, "Clone", "L"),
     (RetouchKind::Heal, "Heal", "J"),
     (RetouchKind::Remove, "Remove", "M"),
     (RetouchKind::Patch, "Patch", "P"),
@@ -246,7 +259,7 @@ impl App {
     pub(super) fn lead_whats(&self, group: usize) -> Vec<What> {
         match group {
             GROUP_WHITE_BALANCE => vec![What::Btn(Btn::Auto), What::Btn(Btn::Chart)],
-            GROUP_HEAL => vec![What::Tools, What::Num(Num::Brush)],
+            GROUP_HEAL => vec![What::Tools, What::Num(Num::Brush), What::Num(Num::Feather), What::Num(Num::Opacity)],
             GROUP_COMPOSITION => vec![What::Btn(Btn::CropTool), What::Btn(Btn::AutoCrop)],
             _ => Vec::new(),
         }
@@ -256,7 +269,11 @@ impl App {
     pub(super) fn tail_whats(&self, group: usize) -> Vec<What> {
         match group {
             GROUP_COMPOSITION if self.recipe.crop.is_some() => vec![What::Btn(Btn::ClearCrop)],
-            GROUP_HEAL if !self.recipe.retouch.is_empty() => vec![What::Btn(Btn::ClearStrokes)],
+            GROUP_HEAL if !self.recipe.retouch.is_empty() => {
+                let mut v: Vec<What> = (0..self.recipe.retouch.len()).map(What::Stroke).collect();
+                v.push(What::Btn(Btn::ClearStrokes));
+                v
+            }
             GROUP_FILM => {
                 let mut v = vec![What::Btn(Btn::LutChoose)];
                 if self.recipe.lut.is_some() {
@@ -309,6 +326,7 @@ impl App {
                 What::Pick(_) | What::Preset(_) => 28.0,
                 What::Btn(_) => 34.0,
                 What::Tools => 36.0,
+                What::Stroke(_) => 26.0,
             } * d;
             let rect = match what {
                 What::Btn(_) | What::Tools => [panel[0] + pad, *y + 3.0 * d, panel[2] - pad, *y + h - 3.0 * d],
@@ -325,6 +343,8 @@ impl App {
     fn num_label(&self, n: Num) -> String {
         let text = match n {
             Num::Brush => "Brush size",
+            Num::Feather => "Feather",
+            Num::Opacity => "Opacity",
             Num::Quality => "JPEG quality",
             Num::SizeValue => match self.export_ui.size_kind {
                 SizeKind::Percent => "Size (%)",
@@ -344,6 +364,8 @@ impl App {
     fn num_range(&self, n: Num) -> (f32, f32) {
         match n {
             Num::Brush => (0.2, 12.0),
+            Num::Feather => (0.0, 100.0),
+            Num::Opacity => (0.0, 100.0),
             Num::Quality => (1.0, 100.0),
             Num::SizeValue => match self.export_ui.size_kind {
                 SizeKind::Percent => (5.0, 400.0),
@@ -361,6 +383,8 @@ impl App {
         let base = ExportUi::from_settings(&self.settings);
         match n {
             Num::Brush => 2.0,
+            Num::Feather => 50.0,
+            Num::Opacity => 100.0,
             Num::Quality => base.quality,
             Num::SizeValue => match self.export_ui.size_kind {
                 SizeKind::Percent => 50.0,
@@ -378,6 +402,14 @@ impl App {
         let e = &self.export_ui;
         match n {
             Num::Brush => self.tools.brush,
+            Num::Feather => match self.selected_stroke() {
+                Some(i) => self.recipe.retouch[i].feather * 100.0,
+                None => self.tools.feather,
+            },
+            Num::Opacity => match self.selected_stroke() {
+                Some(i) => self.recipe.retouch[i].opacity * 100.0,
+                None => self.tools.opacity,
+            },
             Num::Quality => e.quality,
             Num::SizeValue => e.size_value,
             Num::Colours => e.colours,
@@ -393,6 +425,8 @@ impl App {
     pub(super) fn num_set_free(&mut self, n: Num, v: f32) {
         let (lo, hi) = match n {
             Num::Brush => (0.1, 100.0),
+            Num::Feather => (0.0, 100.0),
+            Num::Opacity => (0.0, 100.0),
             Num::Quality => (1.0, 100.0),
             Num::SizeValue => (1.0, if self.export_ui.size_kind == SizeKind::Percent { 10_000.0 } else { 65_535.0 }),
             Num::Colours => (0.0, 256.0),
@@ -402,9 +436,13 @@ impl App {
             Num::MarkOpacity => (0.0, 100.0),
         };
         let v = v.clamp(lo, hi);
+        if self.set_stroke_slider(n, v) {
+            return;
+        }
         let e = &mut self.export_ui;
         match n {
             Num::Brush => self.tools.brush = v,
+            Num::Feather | Num::Opacity => {}
             Num::Quality => e.quality = v,
             Num::SizeValue => e.size_value = v,
             Num::Colours => e.colours = if v < 2.0 { 0.0 } else { v },
@@ -421,9 +459,13 @@ impl App {
         let (lo, hi) = self.num_range(n);
         let v = v.clamp(lo, hi);
         let v = if hi - lo <= 20.0 { (v * 10.0).round() / 10.0 } else { v.round() };
+        if self.set_stroke_slider(n, v) {
+            return;
+        }
         let e = &mut self.export_ui;
         match n {
             Num::Brush => self.tools.brush = v,
+            Num::Feather | Num::Opacity => {}
             Num::Quality => e.quality = v,
             Num::SizeValue => e.size_value = v,
             Num::Colours => e.colours = if v < 2.0 { 0.0 } else { v },
@@ -436,10 +478,58 @@ impl App {
         invalidate(self.hwnd);
     }
 
+    /// Feather / Opacity: change the picked stroke, or the next strokes' look. True if `n` was one of them.
+    /// The undo step is taken where a change starts (item_press, item_wheel, item_double / triple / right, entry_commit).
+    fn set_stroke_slider(&mut self, n: Num, v: f32) -> bool {
+        match n {
+            Num::Feather => self.set_feather(v),
+            Num::Opacity => self.set_opacity(v),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The Feather slider: the picked stroke's feather when one is picked, else the next strokes'.
+    fn set_feather(&mut self, v: f32) {
+        match self.selected_stroke() {
+            Some(i) => {
+                let f = (v / 100.0).clamp(0.0, 1.0);
+                if (self.recipe.retouch[i].feather - f).abs() > 1e-6 {
+                    self.recipe.retouch[i].feather = f;
+                    self.changed();
+                }
+            }
+            None => {
+                self.tools.feather = v;
+                self.update_title();
+                invalidate(self.hwnd);
+            }
+        }
+    }
+
+    /// The Opacity slider: the picked stroke's opacity when one is picked, else the next strokes'.
+    fn set_opacity(&mut self, v: f32) {
+        match self.selected_stroke() {
+            Some(i) => {
+                let o = (v / 100.0).clamp(0.0, 1.0);
+                if (self.recipe.retouch[i].opacity - o).abs() > 1e-6 {
+                    self.recipe.retouch[i].opacity = o;
+                    self.changed();
+                }
+            }
+            None => {
+                self.tools.opacity = v;
+                self.update_title();
+                invalidate(self.hwnd);
+            }
+        }
+    }
+
     fn num_text(&self, n: Num) -> String {
         let v = self.num_get(n);
         match n {
             Num::Brush => format!("{v:.1}%"),
+            Num::Feather | Num::Opacity => format!("{v:.0}%"),
             Num::Colours => if v < 2.0 { nv_text::t("off").into() } else { format!("{v:.0}") },
             Num::TargetKb | Num::RemoveBg => if v < 1.0 { nv_text::t("off").into() } else { format!("{v:.0}") },
             Num::MarkOpacity | Num::MarkSize => format!("{v:.0}%"),
@@ -502,10 +592,11 @@ impl App {
 
     // ------------------------------------------------------------------------------------------ mouse
 
-    pub(super) fn item_value_from_x(&mut self, i: usize, x: f32) {
+    /// The value a click at `x` on item `i` would set, if the item is a slider (the knob's rounding is applied later).
+    fn item_value_at(&self, i: usize, x: f32) -> Option<(Num, f32)> {
         let l = self.layout();
-        let Some(it) = l.items.get(i).copied() else { return };
-        let What::Num(n) = it.what else { return };
+        let it = l.items.get(i).copied()?;
+        let What::Num(n) = it.what else { return None };
         let t = ((x - it.track[0]) / (it.track[2] - it.track[0]).max(1.0)).clamp(0.0, 1.0);
         let (lo, hi) = self.num_range(n);
         let mut v = lo + (hi - lo) * t;
@@ -513,7 +604,53 @@ impl App {
         if (v - def).abs() < (hi - lo) * 0.012 {
             v = def;
         }
-        self.num_set(n, v);
+        Some((n, v))
+    }
+
+    pub(super) fn item_value_from_x(&mut self, i: usize, x: f32) {
+        if let Some((n, v)) = self.item_value_at(i, x) {
+            self.num_set(n, v);
+        }
+    }
+
+    /// A change of the picked stroke's feather or opacity through the slider is undoable: one snapshot where the change starts.
+    fn stroke_snapshot(&mut self, n: Num) {
+        if n.is_stroke_slider() && self.selected_stroke().is_some() {
+            self.snapshot();
+        }
+    }
+
+    /// A click on a row of the Heal group's stroke list: the check box on the left switches it on / off, the x on the right
+    /// deletes it, anywhere else picks it (a second click unpicks). Each is one undo step, like a new stroke.
+    fn stroke_row_press(&mut self, k: usize, x: f32, rect: [f32; 4]) {
+        if k >= self.recipe.retouch.len() {
+            return;
+        }
+        let d = self.dpi;
+        if x < rect[0] + 34.0 * d {
+            self.snapshot();
+            let s = &mut self.recipe.retouch[k];
+            s.on = !s.on;
+            self.changed();
+            return;
+        }
+        if x > rect[2] - 34.0 * d {
+            self.snapshot();
+            self.recipe.retouch.remove(k);
+            if let Some(sel) = self.tools.selected_stroke {
+                self.tools.selected_stroke = if sel == k {
+                    None
+                } else if sel > k {
+                    Some(sel - 1)
+                } else {
+                    Some(sel)
+                };
+            }
+            self.changed();
+            return;
+        }
+        self.tools.selected_stroke = if self.selected_stroke() == Some(k) { None } else { Some(k) };
+        invalidate(self.hwnd);
     }
 
     /// A left press on an item. Returns the item to keep dragging, if it is a slider.
@@ -521,7 +658,13 @@ impl App {
         let l = self.layout();
         let Some(it) = l.items.get(i).copied() else { return None };
         match it.what {
-            What::Num(_) => {
+            What::Num(n) => {
+                // Only a real change of the picked stroke's feather or opacity is an undo step (the drag goes on without more).
+                if let Some((_, v)) = self.item_value_at(i, x) {
+                    if n.is_stroke_slider() && self.selected_stroke().is_some() && (v - self.num_get(n)).abs() > 1e-6 {
+                        self.snapshot();
+                    }
+                }
                 self.item_value_from_x(i, x);
                 return Some(i);
             }
@@ -534,6 +677,7 @@ impl App {
                 let _ = y;
                 self.set_heal_tool(TOOL_KINDS[k].0);
             }
+            What::Stroke(k) => self.stroke_row_press(k, x, it.rect),
         }
         invalidate(self.hwnd);
         None
@@ -547,6 +691,7 @@ impl App {
             What::Num(n) => {
                 let (lo, hi) = self.num_range(n);
                 let step = ((hi - lo) / 100.0).max(if hi - lo <= 20.0 { 0.1 } else { 1.0 });
+                self.stroke_snapshot(n);
                 self.num_set(n, self.num_get(n) + if delta > 0 { step } else { -step });
                 true
             }
@@ -563,7 +708,10 @@ impl App {
         let l = self.layout();
         let Some(it) = l.items.get(i).copied() else { return };
         match it.what {
-            What::Num(n) => self.num_set(n, self.num_default(n)),
+            What::Num(n) => {
+                self.stroke_snapshot(n);
+                self.num_set(n, self.num_default(n));
+            }
             _ => {
                 let _ = self.item_press(i, (it.rect[0] + it.rect[2]) / 2.0, (it.rect[1] + it.rect[3]) / 2.0);
             }
@@ -577,6 +725,7 @@ impl App {
         let Some(it) = l.items.get(i).copied() else { return };
         if let What::Num(n) = it.what {
             let (lo, hi) = self.num_range(n);
+            self.stroke_snapshot(n);
             self.num_set(n, 0.0f32.clamp(lo, hi));
             invalidate(self.hwnd);
         }
@@ -587,7 +736,10 @@ impl App {
         let l = self.layout();
         let Some(it) = l.items.get(i).copied() else { return };
         match it.what {
-            What::Num(n) => self.num_set(n, self.num_default(n)),
+            What::Num(n) => {
+                self.stroke_snapshot(n);
+                self.num_set(n, self.num_default(n));
+            }
             What::Pick(p) => self.pick_cycle(p, -1),
             What::Preset(k) => self.delete_preset(k),
             _ => {}
@@ -622,6 +774,7 @@ impl App {
                 if !self.recipe.retouch.is_empty() {
                     self.snapshot();
                     self.recipe.retouch.clear();
+                    self.tools.selected_stroke = None;
                     self.changed();
                     self.say("Heal strokes cleared (Ctrl+Z brings them back)");
                 }
@@ -666,6 +819,14 @@ impl App {
 
     pub(super) fn reload_presets(&mut self) {
         self.presets = preset::list();
+        // A preset saved elsewhere in this session stays in the list (and so stays usable) even though it is not in the
+        // presets folder; it is gone again on the next start.
+        for p in &self.outside_presets {
+            if p.path.is_file() && !self.presets.iter().any(|q| q.path == p.path) {
+                self.presets.push(p.clone());
+            }
+        }
+        self.presets.sort_by_key(|p| p.name.to_lowercase());
         self.update_title();
     }
 
@@ -686,6 +847,7 @@ impl App {
         let Some(p): Option<Preset> = self.presets.get(k).cloned() else { return };
         if nv_win::shell::confirm(self.hwnd, &format!("Delete the preset \"{}\"?", p.name)) {
             let _ = std::fs::remove_file(&p.path);
+            self.outside_presets.retain(|q| q.path != p.path);
             self.reload_presets();
             self.say("Preset deleted");
         }
@@ -699,13 +861,25 @@ impl App {
         let dir = preset::dir();
         let _ = std::fs::create_dir_all(&dir);
         let Some(path) = nv_win::shell::save_dialog(self.hwnd, "Save the look as a preset", "NuEditor presets (*.nupreset)\0*.nupreset\0\0", "My look", Some(&dir), "nupreset") else { return };
-        // A preset always lives in the presets folder, whatever folder the dialog was in: the name is what the user chose.
+        // The folder the user chose is where it goes: a preset is a plain file and loads from any path (the presets
+        // folder is only the default and what the list scans at start).
+        let hwnd = self.hwnd;
+        let path = preset::chosen_path(&path);
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "My look".into());
-        match preset::save(&name, &self.recipe) {
-            Ok(_) => {
+        // The dialog itself asks before replacing an existing file; this covers a name typed without the extension.
+        match preset::save_chosen(&path, &self.recipe, |p| {
+            let n = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            nv_win::shell::confirm(hwnd, &nv_text::tf("editor.preset_overwrite", &[&n]))
+        }) {
+            Ok(Some(saved)) => {
+                if !saved.starts_with(preset::dir()) {
+                    self.outside_presets.retain(|p| p.path != saved);
+                    self.outside_presets.push(Preset { name: name.clone(), path: saved.clone() });
+                }
                 self.reload_presets();
-                self.say(&format!("Preset \"{name}\" saved"));
+                self.say(&nv_text::tf("editor.preset_saved_at", &[&name, &saved.display().to_string()]));
             }
+            Ok(None) => {}
             Err(e) => self.say(&nv_text::tf("editor.preset_save_failed", &[&e])),
         }
     }
@@ -934,10 +1108,27 @@ impl App {
                     DrawKind::Preset { name: self.text.fit(&name, px(12.0), (rect[2] - rect[0] - 150.0 * d) as i32) }
                 }
                 What::Tools => DrawKind::Tools { active: TOOL_KINDS.iter().position(|(k, _, _)| self.tools.mode == Mode::Heal(*k)) },
+                What::Stroke(k) => {
+                    let s = &self.recipe.retouch[k];
+                    DrawKind::Stroke { label: self.stroke_label(k), on: s.on, selected: self.selected_stroke() == Some(k) }
+                }
             };
             out.push(ItemDraw { rect, kind });
         }
         out
+    }
+
+    /// "Heal 3", and " · 60%" when the stroke is not fully opaque: the kind, which stroke of that kind it is (1 = the
+    /// first), oldest first.
+    fn stroke_label(&self, k: usize) -> String {
+        let s = &self.recipe.retouch[k];
+        let name = TOOL_KINDS.iter().find(|(kind, _, _)| *kind == s.kind).map(|(_, name, _)| *name).unwrap_or("Heal");
+        let n = self.recipe.retouch[..=k].iter().filter(|q| q.kind == s.kind).count();
+        if s.opacity < 1.0 {
+            format!("{name} {n} · {:.0}%", s.opacity * 100.0)
+        } else {
+            format!("{name} {n}")
+        }
     }
 }
 
@@ -947,6 +1138,7 @@ pub enum DrawKind {
     Btn { label: String },
     Preset { name: String },
     Tools { active: Option<usize> },
+    Stroke { label: String, on: bool, selected: bool },
 }
 
 pub struct ItemDraw {
@@ -1000,6 +1192,22 @@ pub fn draw_item_list(r: &mut Renderer, text: &mut Text, items: &[ItemDraw], hot
                     text.draw_centered_tr(r, name, px(10.0), (cell[0] + cell[2]) / 2.0, cell[1] + 4.0 * d, text_c);
                     text.draw_centered(r, key, px(9.0), (cell[0] + cell[2]) / 2.0, cell[1] + 17.0 * d, if is_active { text_c } else { dim_c });
                 }
+            }
+            DrawKind::Stroke { label, on, selected } => {
+                // The picked row keeps a mark even while the pointer is elsewhere; hover is the usual highlight.
+                if *selected {
+                    let _ = r.fill_rect(rect, rgb(pal::accent(), 0.22));
+                    let _ = r.fill_rect([rect[0], rect[1], rect[0] + 3.0 * d, rect[3]], accent);
+                } else if hot {
+                    let _ = r.fill_rect(rect, rgb(pal::hover(), 1.0));
+                }
+                let (bs, bx, by) = (12.0 * d, rect[0] + 14.0 * d, rect[1] + 6.0 * d);
+                let _ = r.fill_rect([bx, by, bx + bs, by + bs], rgb(0x2E3238, 1.0));
+                if *on {
+                    let _ = r.fill_rect([bx + 3.0 * d, by + 3.0 * d, bx + bs - 3.0 * d, by + bs - 3.0 * d], accent);
+                }
+                text.draw(r, label, px(12.0), bx + bs + 8.0 * d, rect[1] + 5.0 * d, if *on { text_c } else { dim_c });
+                text.draw_centered(r, "x", px(12.0), rect[2] - 20.0 * d, rect[1] + 5.0 * d, dim_c);
             }
         }
     }

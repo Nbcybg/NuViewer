@@ -17,6 +17,25 @@ pub struct ArchiveView {
     pub dir: PathBuf,
 }
 
+/// "Unpack here" on several archives runs them one at a time (there is one job slot): what is left, and how the
+/// finished ones went, for the summary toast at the end.
+pub struct ExtractQueue {
+    todo: std::collections::VecDeque<PathBuf>,
+    ok: usize,
+    failed: usize,
+    cancelled: usize,
+}
+
+/// What starting one archive came to.
+enum Start {
+    /// The unpack job runs: its `ArchiveDone` comes back to the queue.
+    Running,
+    /// Nothing more will happen for this archive (a list error, no room on disk).
+    Done,
+    /// The password dialog was cancelled.
+    Cancelled,
+}
+
 /// The result of unpacking, handed from the worker thread to the UI thread.
 pub struct ArchiveDone {
     pub archive: PathBuf,
@@ -243,12 +262,18 @@ impl App {
         });
     }
 
-    /// The worker finished: read the folder once more, ask again for a wrong password.
+    /// The worker finished: read the folder once more, ask again for a wrong password, and go on with the queue.
     pub fn archive_done(&mut self, d: ArchiveDone) {
+        let queued = !d.open && self.extract_queue.is_some();
         match d.result {
             Ok(()) if d.open => {
                 if self.archive.as_ref().is_some_and(|a| a.archive == d.archive) {
                     self.refresh(Vec::new());
+                }
+            }
+            Ok(()) => {
+                if queued {
+                    self.extract_note(|q| q.ok += 1);
                 }
             }
             Err(ArcError::Password) => {
@@ -256,47 +281,116 @@ impl App {
                     if d.open {
                         self.open_archive(d.archive, Some(pw));
                     } else {
-                        self.extract_archive(d.archive, Some(pw), Some(d.dest));
+                        match self.extract_archive(d.archive, Some(pw), Some(d.dest)) {
+                            Start::Running => return, // the queue waits for the next ArchiveDone
+                            Start::Done => self.extract_note(|q| q.failed += 1),
+                            Start::Cancelled => self.extract_note(|q| q.cancelled += 1),
+                        }
                     }
+                } else if queued {
+                    self.extract_note(|q| q.cancelled += 1);
                 }
             }
-            Err(_) if d.open => {
-                if self.archive.as_ref().is_some_and(|a| a.archive == d.archive) {
+            Err(e) => {
+                if queued {
+                    // Esc stops one archive's unpacking; the queue goes on with the next.
+                    let stopped = matches!(&e, ArcError::Other(m) if m == "stopped");
+                    self.extract_note(|q| if stopped { q.cancelled += 1 } else { q.failed += 1 });
+                }
+                if d.open && self.archive.as_ref().is_some_and(|a| a.archive == d.archive) {
                     self.refresh(Vec::new());
                 }
             }
-            _ => {}
+        }
+        if queued {
+            self.extract_next();
         }
     }
 
-    /// Unpack every selected archive next to itself, each into a folder named after it (`dest` overrides, for a retry).
+    /// Unpack every selected archive next to itself, each into a folder named after it. Several run one at a time
+    /// (a password is asked for each), and one toast at the end sums up how they went.
     pub fn extract_selected(&mut self) {
         let archives: Vec<PathBuf> = self.picked_paths().into_iter().filter(|p| at::is_archive(p)).collect();
         if archives.is_empty() {
             return self.toast("Select an archive first");
         }
-        if let Some(a) = archives.first() {
-            self.extract_archive(a.clone(), None, None);
+        if archives.len() == 1 {
+            if let Some(a) = archives.into_iter().next() {
+                let _ = self.extract_archive(a, None, None);
+            }
+            return;
+        }
+        if self.extract_queue.is_some() {
+            // More archives picked while a queue runs: they join its end (the running one keeps the job slot).
+            if let Some(q) = self.extract_queue.as_mut() {
+                q.todo.extend(archives);
+            }
+            return;
+        }
+        if self.job.is_some() {
+            return self.toast("Another operation is still running");
+        }
+        self.extract_queue = Some(ExtractQueue { todo: archives.into(), ok: 0, failed: 0, cancelled: 0 });
+        self.extract_next();
+    }
+
+    /// Start the next archive of the queue; when none is left, say how they all went.
+    fn extract_next(&mut self) {
+        loop {
+            let next = self.extract_queue.as_mut().and_then(|q| q.todo.pop_front());
+            let Some(a) = next else {
+                self.extract_summary();
+                return;
+            };
+            match self.extract_archive(a, None, None) {
+                Start::Running => return,
+                Start::Done => self.extract_note(|q| q.failed += 1),
+                Start::Cancelled => self.extract_note(|q| q.cancelled += 1),
+            }
         }
     }
 
-    pub fn extract_archive(&mut self, archive: PathBuf, password: Option<String>, dest: Option<PathBuf>) {
+    /// Count one archive of the queue.
+    fn extract_note(&mut self, f: impl FnOnce(&mut ExtractQueue)) {
+        if let Some(q) = self.extract_queue.as_mut() {
+            f(q);
+        }
+    }
+
+    /// The queue is empty: the summary toast (it replaces the last per-archive one).
+    fn extract_summary(&mut self) {
+        let Some(q) = self.extract_queue.take() else { return };
+        let total = q.ok + q.failed + q.cancelled;
+        let msg = match (q.cancelled, q.failed) {
+            (0, 0) => nv_text::tf("Unpacked all {0} archives", &[&total]),
+            (c, 0) => nv_text::tf("Unpacked {0} of {1} archives ({2} cancelled)", &[&q.ok, &total, &c]),
+            (0, f) => nv_text::tf("Unpacked {0} of {1} archives ({2} failed)", &[&q.ok, &total, &f]),
+            (c, f) => nv_text::tf("Unpacked {0} of {1} archives ({2} cancelled, {3} failed)", &[&q.ok, &total, &c, &f]),
+        };
+        self.toast(msg);
+    }
+
+    /// One archive: list it (asking for a password if it needs one), then unpack it on a worker thread.
+    fn extract_archive(&mut self, archive: PathBuf, password: Option<String>, dest: Option<PathBuf>) -> Start {
         let tool = self.settings.more.seven_zip.clone();
         let unpacked;
         match at::list(&archive, password.as_deref(), &tool) {
             Err(ArcError::Password) => {
-                if let Some(pw) = ask_password(&archive, password.is_some()) {
-                    self.extract_archive(archive, Some(pw), dest);
-                }
-                return;
+                return match ask_password(&archive, password.is_some()) {
+                    Some(pw) => self.extract_archive(archive, Some(pw), dest),
+                    None => Start::Cancelled,
+                };
             }
-            Err(e) => return self.toast(nv_text::tf("toast.cant_read_file", &[&name_of(&archive), &e])),
+            Err(e) => {
+                self.toast(nv_text::tf("toast.cant_read_file", &[&name_of(&archive), &e]));
+                return Start::Done;
+            }
             Ok(entries) => {
                 if password.is_none() && entries.iter().any(|e| e.encrypted && !e.is_dir) {
-                    if let Some(pw) = ask_password(&archive, false) {
-                        self.extract_archive(archive, Some(pw), dest);
-                    }
-                    return;
+                    return match ask_password(&archive, false) {
+                        Some(pw) => self.extract_archive(archive, Some(pw), dest),
+                        None => Start::Cancelled,
+                    };
                 }
                 unpacked = at::unpacked_size(&entries);
             }
@@ -305,9 +399,11 @@ impl App {
         let stem = archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Unpacked".into());
         let dest = dest.unwrap_or_else(|| fileops::unique_path(&dir, std::ffi::OsStr::new(&stem)));
         if let Err(why) = nv_codecs::resources::need_disk(&dest, unpacked) {
-            return self.toast(nv_text::tf("toast.cant_unpack", &[&name_of(&archive), &why]));
+            self.toast(nv_text::tf("toast.cant_unpack", &[&name_of(&archive), &why]));
+            return Start::Done;
         }
         self.unpack(archive, dest, Vec::new(), password);
+        Start::Running
     }
 
     // ---- compress ------------------------------------------------------------------------------------
@@ -378,6 +474,8 @@ impl App {
             match &self.listing.collection {
                 // Everything the collection gathers, without a disk scan.
                 Some(c) => sources.extend(c.data.paths().iter().filter(|p| is_picture(p)).cloned()),
+                // A search lists files from many folders: its hits are what a PDF of them means.
+                None if self.listing.is_search() => sources.extend(self.listing.iter().filter(|e| !e.is_dir() && is_picture(&e.path)).map(|e| e.path.clone())),
                 None => sources.extend(pictures_in(&self.listing.dir)),
             }
         } else {
@@ -423,6 +521,8 @@ impl App {
         if picked.is_empty() {
             match &self.listing.collection {
                 Some(c) => sources.extend(c.data.paths().iter().filter(|p| is_picture(p)).cloned()),
+                // A search lists files from many folders: its hits are what a sheet of them means.
+                None if self.listing.is_search() => sources.extend(self.listing.iter().filter(|e| !e.is_dir() && is_picture(&e.path)).map(|e| e.path.clone())),
                 None => sources.extend(pictures_in(&self.listing.dir)),
             }
         } else {

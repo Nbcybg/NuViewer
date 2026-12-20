@@ -7,42 +7,151 @@ use std::hash::{Hash, Hasher};
 
 const TOAST_MS: u32 = 3200;
 
-const HELP: &[&str] = &[
-    concat!("NuViewer ", env!("CARGO_PKG_VERSION"), " — keys and mouse"),
-    "(these are the defaults: Settings, Ctrl+, , changes keys, mouse and more)",
-    "",
-    "←  →  Space  Backspace  PgUp  PgDn  Home  End     previous / next / first / last",
-    "Ctrl+←  Ctrl+→     previous / next file (a document with pages: the keys and the wheel stay inside it, only Ctrl+←  Ctrl+→ leave it)",
-    "Mouse wheel previous / next (pages first)  ·  Shift+wheel previous / next file  ·  hold left button: zoom 100% (200% if small), drag to pan",
-    "Ctrl + drag zoom into an area  ·  Ctrl + wheel zoom  ·  click while zoomed: back to the base view",
-    "F or A: fit ⇄ 100% (one toggle; fit also enlarges small pictures unless Settings says not)  ·  1 2 3 4 5 = that many times fit or 100%  ·  ` or Ctrl+0 resets",
-    "View lock: Ctrl+Shift+L keeps the zoom, pan and base view when you change picture (the info bar says \"view locked\" while it is on)",
-    "Compare: Ctrl+Shift+P pin the picture as the reference (again: unpin)  ·  Ctrl+Shift+M split / blink / onion skin  ·  Ctrl+Shift+← / → less / more split or opacity",
-    "Compare: drag the divider (split), wheel over it (split position or onion opacity)  ·  the reference stays pinned while next / previous change the picture",
-    "Ctrl + / Ctrl −  zoom in / out  ·  Alt or F10 (or the pointer on the top edge): menu bar  ·  Alt+F, Alt+E ... open a menu",
-    "[  ]  rotate −45° / +45°  ·  Shift+[  Shift+]  rotate 90°  ·  Ctrl+S save the rotation  ·  Ctrl+Z take it back",
-    "V  viewer controls (they also open when the pointer touches the left edge)  ·  E  NuEditor  ·  right-click: Edit in NuEditor / Edit with…",
-    "3D: drag turns, Shift+drag moves, wheel zooms, F resets  ·  T texture  N normal map  W wireframe  Shift+S shadow  Shift+T shading  O ortho",
-    "3D: X Y Z turn the model 90° about that axis (Shift = back)  ·  U other axis is up  ·  more in Settings > 3D",
-    "Right click: menu (Open with…, Settings…)  ·  middle click: close  ·  top edge: info bar",
-    "G  Tab  Enter     gallery  ·  arrows select, wheel scrolls, Ctrl+wheel sets the size",
-    "Q  fold numbered pictures into image sequences (gallery)  ·  P play / pause  ·  C pin the controls  ·  D disk speed",
-    "Shift+Q  RAW + JPG of one shot as one picture / two separate pictures (Settings > Viewer; the JPG stands for both, delete / move / copy / rename act on both)",
-    "Rating (saved in the .xmp sidecar, Bridge / Lightroom / darktable / XnView read it; the picture is never touched):  Shift+1 … Shift+5 stars (Shift+0 none, the same key again clears)  ·  Ctrl+Shift+X reject",
-    "Colour label:  Shift+6 red  ·  Shift+7 yellow  ·  Shift+8 green  ·  Shift+9 blue  ·  Shift+`  purple  ·  Ctrl+Shift+`  none    (the top bar shows it; the gallery can show only some: View > Show rating)",
-    "Right-click > Plug-ins: commands and formats added by plug-in folders in %APPDATA%\\NuViewer\\plugins (docs/plugins.md)",
-    "F11 / Alt+Enter fullscreen   I info/EXIF   S slideshow   + / − faster / slower",
-    "Order: J sort by name / date / size / type  ·  Shift+J ascending / descending  ·  R shuffle (random order, R again restores the sort)",
-    "Film strip: pointer at the right edge (or L)  ·  click a thumbnail to jump  ·  wheel scrolls it  ·  its header sorts and shuffles",
-    "Read mode (books): B two pages side by side, no gap  ·  Shift+B pairs start at this page  ·  Ctrl+B Western (left to right) / Japanese (right to left)",
-    ", .  one frame back / forward (video, GIF)  ·  Ctrl+Shift+S  save this frame as a picture (Settings > Video snapshot: format, folder, HDR / Rec.709 colours)",
-    "Ctrl+Alt+P  /  Ctrl+Alt+J     convert this picture to PNG / JPEG next to it, no questions (also in the right-click menu and Explorer's)",
-    "Video and sound: Space or P play / pause  ·  Shift+←  Shift+→ seek 5 s  ·  the bar: 1× 2× 4× 0.5× speed, loop (Shift+L), ping-pong (Shift+K: animations and sequences go forward, then backward), sound (Shift+M), volume; point at the track for a picture",
-    "Shift+R  RAW files: the camera's own look (its embedded JPEG: picture style, tone, colour as the camera made them) <-> the sensor data without camera processing",
-    "Shift+D dim the screen (how much: Settings > Screen & play)  ·  Shift+P 360 view of a picture twice as wide as high (drag looks, wheel zooms)  ·  double click: gallery",
-    "F2 rename   Del Recycle Bin (asks first: Settings > Viewer)   Shift+Del delete permanently   Ctrl+Z undo a delete / move / rename / copy   F5 copy to…   F6 / M move to…",
-    "Ctrl+C copy picture + file   Ctrl+Shift+C copy path   Ctrl+E show in Explorer",
-    "Ctrl+,  /  F9  settings        Esc  close this / stop slideshow / back / quit        F1 / H  this help",
+/// The help page: categories, each with "keys | what it does" rows. The text is English in the code and goes through
+/// `nv_text::tr` when drawn, like every other phrase (translations: `crates/nv-text/lang`).
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Moving and zooming",
+        &[
+            ("← → Space Backspace PgUp PgDn Home End", "previous / next / first / last"),
+            ("Ctrl+←  Ctrl+→", "previous / next file (a document with pages: the keys and the wheel stay inside it, only Ctrl+← Ctrl+→ leave it)"),
+            ("Mouse wheel", "previous / next (pages first)"),
+            ("Shift+wheel", "previous / next file"),
+            ("Left button held", "zoom 100% (200% if small); drag to pan"),
+            ("Ctrl+drag", "zoom into an area"),
+            ("Ctrl+wheel", "zoom"),
+            ("Click while zoomed", "back to the base view"),
+            ("F or A", "fit ⇄ 100% (one toggle; fit also enlarges small pictures unless Settings says not)"),
+            ("1 2 3 4 5", "that many times fit or 100%"),
+            ("` or Ctrl+0", "reset"),
+            ("Ctrl+ / Ctrl−", "zoom in / out"),
+        ],
+    ),
+    (
+        "View and compare",
+        &[
+            ("Ctrl+Shift+L", "view lock: keeps the zoom, pan and base view when you change picture (the info bar says \"view locked\" while it is on)"),
+            ("Ctrl+Shift+P", "compare: pin the picture as the reference (again: unpin)"),
+            ("Ctrl+Shift+M", "compare: split / blink / onion skin"),
+            ("Ctrl+Shift+← / →", "compare: less / more split or opacity"),
+            ("Drag the divider, wheel over it", "compare: split position or onion opacity (the reference stays pinned while next / previous change the picture)"),
+            ("F11 / Alt+Enter", "fullscreen"),
+            ("I", "info / EXIF"),
+            ("Shift+D", "dim the screen (how much: Settings > Screen & play)"),
+            ("Shift+P", "360 view of a picture twice as wide as high (drag looks, wheel zooms)"),
+            ("Double click", "gallery"),
+        ],
+    ),
+    (
+        "Menus and window",
+        &[
+            ("Alt or F10 (or the pointer on the top edge)", "menu bar"),
+            ("Alt+F, Alt+E ...", "open a menu"),
+            ("Right click", "menu (Open with…, Settings…)"),
+            ("Middle click", "close"),
+            ("Top edge", "info bar"),
+            ("Esc", "close this / stop slideshow / back / quit"),
+        ],
+    ),
+    (
+        "Editing",
+        &[
+            ("[  ]", "rotate −45° / +45°"),
+            ("Shift+[  Shift+]", "rotate 90°"),
+            ("Ctrl+S", "save the rotation"),
+            ("Ctrl+Z", "take it back"),
+            ("V", "viewer controls (they also open when the pointer touches the left edge)"),
+            ("E", "NuEditor"),
+        ],
+    ),
+    (
+        "3D models",
+        &[
+            ("3D: drag", "turns"),
+            ("Shift+drag", "moves"),
+            ("Wheel", "zooms"),
+            ("F", "resets"),
+            ("T / N / W", "texture / normal map / wireframe"),
+            ("Shift+S / Shift+T", "shadow / shading"),
+            ("O", "ortho"),
+            ("X Y Z", "turn the model 90° about that axis (Shift: back)"),
+            ("U", "the other axis is up"),
+            ("Settings > 3D", "all the model options"),
+        ],
+    ),
+    (
+        "Gallery and order",
+        &[
+            ("G  Tab  Enter", "gallery"),
+            ("Arrows, wheel, Ctrl+wheel", "gallery: select, scroll, set the size"),
+            ("Q", "fold numbered pictures into image sequences (gallery)"),
+            ("J", "sort by name / date / size / type"),
+            ("Shift+J", "ascending / descending"),
+            ("R", "shuffle (random order, R again restores the sort)"),
+            ("Pointer at the right edge (or L)", "film strip"),
+            ("Click a thumbnail", "jump to it"),
+            ("Wheel over the strip", "scrolls it"),
+            ("Its header", "sorts and shuffles"),
+            ("P", "play / pause"),
+            ("C", "pin the controls"),
+            ("D", "disk speed"),
+            ("Shift+Q", "RAW + JPG of one shot as one picture / two separate pictures (Settings > Viewer; the JPG stands for both, delete / move / copy / rename act on both)"),
+        ],
+    ),
+    (
+        "Rating and labels",
+        &[
+            ("Shift+1 … Shift+5", "stars (Shift+0 none, the same key again clears)"),
+            ("Ctrl+Shift+X", "reject"),
+            ("Shift+6 … Shift+9, Shift+`", "colour label red / yellow / green / blue / purple"),
+            ("Ctrl+Shift+`", "no label"),
+            ("Saved in the .xmp sidecar", "Bridge / Lightroom / darktable / XnView read it; the picture is never touched (the top bar shows it, the gallery can show only some: View > Show rating)"),
+        ],
+    ),
+    (
+        "Video and sound",
+        &[
+            ("Space or P", "play / pause"),
+            ("Shift+←  Shift+→", "seek 5 s"),
+            ("+ / −", "faster / slower"),
+            ("The bar", "1× 2× 4× 0.5× speed, loop (Shift+L), ping-pong (Shift+K: animations and sequences go forward, then backward), sound (Shift+M), volume; point at the track for a picture"),
+            (",  .", "one frame back / forward (video, GIF)"),
+            ("Ctrl+Shift+S", "save this frame as a picture (Settings > Video snapshot: format, folder, HDR / Rec.709 colours)"),
+            ("Shift+R", "RAW files: the camera's own look (its embedded JPEG: picture style, tone, colour as the camera made them) ⇄ the sensor data without camera processing"),
+        ],
+    ),
+    (
+        "Read mode (books)",
+        &[
+            ("B", "two pages side by side, no gap"),
+            ("Shift+B", "pairs start at this page"),
+            ("Ctrl+B", "Western (left to right) / Japanese (right to left)"),
+        ],
+    ),
+    (
+        "Files",
+        &[
+            ("F2", "rename"),
+            ("Del", "Recycle Bin (asks first: Settings > Viewer)"),
+            ("Shift+Del", "delete permanently"),
+            ("Ctrl+Z", "undo a delete / move / rename / copy"),
+            ("F5", "copy to…"),
+            ("F6 / M", "move to…"),
+            ("Ctrl+C", "copy picture + file"),
+            ("Ctrl+Shift+C", "copy path"),
+            ("Ctrl+E", "show in Explorer"),
+            ("Ctrl+Alt+P / Ctrl+Alt+J", "convert this picture to PNG / JPEG next to it, no questions (also in the right-click menu and Explorer's)"),
+        ],
+    ),
+    (
+        "Plug-ins, settings and help",
+        &[
+            ("Right-click > Plug-ins", "commands and formats added by plug-in folders in %APPDATA%\\NuViewer\\plugins (docs/plugins.md)"),
+            ("Ctrl+,  /  F9", "settings"),
+            ("S", "slideshow"),
+            ("F1 / H", "this help"),
+        ],
+    ),
 ];
 
 pub struct Hud {
@@ -62,11 +171,13 @@ pub struct Hud {
     pub links: Vec<([f32; 4], String)>,
     /// Where the rename box was drawn: (x of the text start, top, bottom of the text line, left, right of the box).
     pub rename_geom: Option<(f32, f32, f32, f32, f32)>,
-    /// Help page: how far down it is scrolled (in lines), and what was typed into its search box.
+    /// Help page: how far down it is scrolled (in lines), what was typed into its search box, and which of its two
+    /// pages is up (the keys, or the credits and licences).
     pub help_scroll: usize,
     pub help_search: String,
-    /// The wrapped help lines of each column and how many fit: the scroll keys and the wheel work from this.
-    pub help_lines: (Vec<String>, Vec<String>),
+    pub help_credits: bool,
+    /// How many lines the page drawn last time had and how many fit: the scroll keys and the wheel work from this.
+    pub help_extent: usize,
     pub help_rows: usize,
 }
 
@@ -85,10 +196,16 @@ impl Hud {
             rename_geom: None,
             help_scroll: 0,
             help_search: String::new(),
-            help_lines: (Vec::new(), Vec::new()),
+            help_credits: false,
+            help_extent: 0,
             help_rows: 1,
         }
     }
+}
+
+/// The window title when there is nothing to show, in the language in use.
+pub fn no_images_title() -> String {
+    format!("NuViewer \u{2014} {}", nv_text::tr("no images"))
 }
 
 /// A failure message with its error code on the end: "Couldn't delete: access denied  [NV-7002]".
@@ -130,6 +247,58 @@ fn wrap_help(text: &str, max: usize) -> Vec<String> {
     out
 }
 
+/// The title of the help page (the version is worth having there: screenshots of it say which build they show).
+fn help_title(credits: bool) -> String {
+    let page = if credits { nv_text::tr("Credits and licences") } else { nv_text::tr("Help") };
+    format!("NuViewer {} \u{2014} {page}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The row step of the help page: one line of text, the key cap's pad on both sides, and a small gap under the cap,
+/// so a cap can never paint over the row below it at any display scale.
+fn help_line_h(px: i32, d: f32) -> f32 {
+    let cap_pad = (2.0 * d).round() as i32;
+    ((px as f32 * 1.35).round() + 2.0 * cap_pad as f32 + 2.0 * d).max(1.0)
+}
+
+/// One row of the help page as it will be drawn: a category heading, an entry (key lines | action lines), or a gap
+/// between two categories (both empty).
+struct HelpRow {
+    header: bool,
+    key: Vec<String>,
+    action: Vec<String>,
+}
+
+impl HelpRow {
+    fn height(&self) -> usize {
+        self.key.len().max(self.action.len()).max(1)
+    }
+}
+
+/// The rows of the keys page for `needle` (case-insensitive, matched against the key and the action; empty shows
+/// everything), wrapped to the two columns. Categories with no matching entry are left out.
+fn help_rows(needle: &str, key_chars: usize, action_chars: usize) -> Vec<HelpRow> {
+    let needle = needle.to_lowercase();
+    let mut rows: Vec<HelpRow> = Vec::new();
+    for (category, entries) in HELP {
+        let kept: Vec<(String, String)> = entries
+            .iter()
+            .map(|(k, a)| (nv_text::tr(k).into_owned(), nv_text::tr(a).into_owned()))
+            .filter(|(k, a)| needle.is_empty() || k.to_lowercase().contains(&needle) || a.to_lowercase().contains(&needle))
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        if !rows.is_empty() {
+            rows.push(HelpRow { header: false, key: Vec::new(), action: Vec::new() });
+        }
+        rows.push(HelpRow { header: true, key: vec![nv_text::tr(category).into_owned()], action: Vec::new() });
+        for (k, a) in kept {
+            rows.push(HelpRow { header: false, key: wrap_help(&k, key_chars), action: wrap_help(&a, action_chars) });
+        }
+    }
+    rows
+}
+
 impl App {
     pub fn toast(&mut self, msg: impl Into<String>) {
         let msg: String = msg.into();
@@ -146,46 +315,51 @@ impl App {
 
     /// Move the help page up or down (in lines); the wheel and the page keys use this.
     pub fn help_scroll(&mut self, lines: f32) {
-        let max = self.hud.help_lines.0.len().max(self.hud.help_lines.1.len()).saturating_sub(self.hud.help_rows);
+        let max = self.hud.help_extent.saturating_sub(self.hud.help_rows);
         let at = (self.hud.help_scroll as f32 + lines).round().clamp(0.0, max as f32);
         self.hud.help_scroll = at as usize;
         invalidate(self.hwnd);
     }
 
-    /// A typed character goes into the help page's search box.
+    /// A typed character goes into the help page's search box (typing on the credits page goes back to the keys).
     pub fn help_type(&mut self, c: char) {
         if !c.is_control() {
+            self.hud.help_credits = false;
             self.hud.help_search.push(c);
             self.hud.help_scroll = 0;
             invalidate(self.hwnd);
         }
     }
 
-    /// The keys the help page takes while it is open: scrolling, and Backspace (which deletes a search letter first).
-    /// False for every other key, so the normal shortcuts keep working.
+    /// The keys the help page takes while it is open: scrolling, Tab (keys <-> credits) and Backspace (which deletes a
+    /// search letter first). Every other key is swallowed (true), so no picture shortcut - Delete included - runs behind
+    /// the page; only Esc and F1 go back to the normal handling, which closes it.
     pub fn help_key(&mut self, k: u32) -> bool {
         match k {
+            0x1B | 0x70 => return false, // Esc / F1: the normal shortcut closes the help
+            0x09 => {
+                // Tab: the credits and licences page, and back.
+                self.hud.help_credits = !self.hud.help_credits;
+                self.hud.help_scroll = 0;
+                invalidate(self.hwnd);
+            }
             0x26 => self.help_scroll(-1.0),                          // Up
             0x28 => self.help_scroll(1.0),                           // Down
-            0x21 => self.help_scroll(-(self.hud.help_rows as f32)),  // Page up
-            0x22 => self.help_scroll(self.hud.help_rows as f32),     // Page down
+            0x25 | 0x21 => self.help_scroll(-(self.hud.help_rows as f32)), // Left / Page up
+            0x27 | 0x22 => self.help_scroll(self.hud.help_rows as f32),    // Right / Page down
             0x24 => {
                 self.hud.help_scroll = 0; // Home
                 invalidate(self.hwnd);
             }
             0x23 => self.help_scroll(f32::MAX), // End
-            0x08 if !self.hud.help_search.is_empty() => {
-                self.hud.help_search.pop();
-                self.hud.help_scroll = 0;
-                invalidate(self.hwnd);
+            0x08 => {
+                if !self.hud.help_search.is_empty() {
+                    self.hud.help_search.pop();
+                    self.hud.help_scroll = 0;
+                    invalidate(self.hwnd);
+                }
             }
-            // Typed letters and numbers are for the search box (the Char event adds them); without this the same keys
-            // would also run their picture shortcuts behind the help page.
-            0x20 | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x69 | 0xBA..=0xC0 | 0xDB..=0xDE | 0xE2 => {
-                let m = nv_win::modifiers();
-                return !m.ctrl && !m.alt;
-            }
-            _ => return false,
+            _ => {}
         }
         true
     }
@@ -266,6 +440,21 @@ impl App {
         self.hud.info_for = Some(id);
     }
 
+    /// A box in the middle of an empty window: no picture to show, and the two ways to get one (drag & drop, Ctrl+O)
+    /// plus the gallery. The title says "no images" too, so this is not a black window with no explanation.
+    fn draw_empty_state(&mut self, w: f32, h: f32, d: f32) {
+        let lines = [
+            nv_text::tr("No pictures here").into_owned(),
+            nv_text::tr("Drag pictures onto this window, or press Ctrl+O to open one").into_owned(),
+            nv_text::tr("G opens NuGallery").into_owned(),
+        ];
+        let Some((key, tw, th)) = self.overlay(&lines) else { return };
+        let pad = 18.0 * d;
+        let (x, y) = (((w - tw) / 2.0 - pad).round(), ((h - th) / 2.0 - pad).round());
+        let _ = self.renderer.fill_rect([x, y, x + tw + 2.0 * pad, y + th + 2.0 * pad], ui::panel(0.94));
+        let _ = self.renderer.draw_overlay(key, x + pad, y + pad, ui::text(1.0));
+    }
+
     /// Draw every HUD element on top of the frame that `begin()` started. Call right before `end()`.
     pub fn draw_hud(&mut self) {
         self.hud.used.clear();
@@ -275,6 +464,12 @@ impl App {
         let d = self.gallery.dpi;
         let margin = 14.0 * d;
         let (text_c, dim_c, back_c) = (ui::text(1.0), ui::dim(1.0), ui::panel(0.84));
+
+        // Nothing to look at (an empty folder, or a file that is gone with no pictures beside it): say what can be
+        // done instead of leaving a black window.
+        if self.mode == Mode::Viewer && self.folder.files.is_empty() && !self.hud.show_help {
+            self.draw_empty_state(w, h, d);
+        }
 
         // Gallery: a status line with the selected file's name.
         if self.mode == Mode::Gallery && !self.folder.files.is_empty() {
@@ -305,105 +500,128 @@ impl App {
             }
         }
 
-        // Help: a page that fits the screen, in two columns, with a search box, scrolling and the credits always at the
-        // bottom (they used to be pushed off the bottom edge on every screen).
+        // Help: an opaque page over the picture (nothing shows through the text), the keys as "key | what it does"
+        // rows in categories, a search box, and a second page (Tab) for the credits and licences.
         if self.hud.show_help {
             let px = self.text_px();
-            let line_h = (px as f32 * 1.35).max(1.0);
+            // The key caps are text with only a small pad, and a row is a whole cap plus a little gap tall. With the
+            // normal 7 px overlay pad a cap was ~14 px taller than its row, so the next cap painted over the lower
+            // half of the text above it. The scroll count uses this same step, see `help_rows`.
+            let cap_pad = (2.0 * d).round() as i32;
+            let line_h = help_line_h(px, d);
             let panel = [w * 0.02, h * 0.02, w * 0.98, h * 0.98];
-            let _ = self.renderer.fill_rect(panel, ui::panel(0.94));
+            let _ = self.renderer.fill_rect(panel, ui::panel(1.0)); // opaque: the picture behind must not shine through
             let pad = margin;
-
-            // Credits, centred at the bottom (small text; the links stay clickable where they are drawn).
+            let content_w = panel[2] - panel[0] - 2.0 * pad;
+            let credits = self.hud.help_credits;
             self.hud.links.clear();
-            let credits = nv_core::about::credit_lines();
-            let mut credit_overlays: Vec<(u64, f32, f32, Option<String>)> = Vec::new();
-            for l in &credits {
-                let shown = if l.is_empty() { " ".to_string() } else { l.clone() };
-                if let Some((k, tw, th)) = self.overlay_small(&[shown]) {
-                    credit_overlays.push((k, tw, th, nv_core::about::link_of(l)));
-                }
-            }
-            let footer_h: f32 = credit_overlays.iter().map(|c| c.2).sum();
-            let footer_y = (panel[3] - footer_h - 4.0 * d).max(panel[1] + line_h * 6.0);
-            let mut cy = footer_y;
-            for (k, ctw, cth, link) in &credit_overlays {
-                let cx = (w - ctw) / 2.0;
-                let colour = if link.is_some() { ui::link(1.0) } else { dim_c };
-                let _ = self.renderer.draw_overlay(*k, cx, cy, colour);
-                if let Some(l) = link {
-                    self.hud.links.push(([cx, cy, cx + ctw, cy + cth], l.clone()));
-                    let _ = self.renderer.fill_rect([cx, cy + cth - 4.0 * d, cx + ctw, cy + cth - 3.0 * d], ui::link(0.8));
-                }
-                cy += cth;
-            }
 
-            // Title, then the search box.
-            let title = nv_text::tr(HELP[0]).into_owned();
-            let title_h = if let Some((k, tw, th)) = self.overlay(&[title]) {
-                let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, panel[1] + 4.0 * d, text_c);
-                th
-            } else {
-                0.0
-            };
-            let search = if self.hud.help_search.is_empty() { nv_text::tr("Type to search the keys (Backspace deletes, Esc closes)").into_owned() } else { format!("{}  {}", nv_text::tr("Search:"), self.hud.help_search) };
-            let search_h = if let Some((k, tw, th)) = self.overlay(&[search]) {
+            // Title, then (on the keys page) the search box.
+            let mut y = panel[1] + 4.0 * d;
+            if let Some((k, tw, th)) = self.overlay(&[help_title(credits)]) {
+                let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, y, text_c);
+                y += th;
+            }
+            if !credits {
+                let search = if self.hud.help_search.is_empty() {
+                    nv_text::tr("Type to search the keys (Backspace deletes, Esc closes)").into_owned()
+                } else {
+                    format!("{}  {}", nv_text::tr("Search:"), self.hud.help_search)
+                };
                 let colour = if self.hud.help_search.is_empty() { dim_c } else { text_c };
-                let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, panel[1] + 4.0 * d + title_h, colour);
-                th
-            } else {
-                0.0
-            };
-
-            // The entries, wrapped to the column width, each column kept in order and balanced by line count.
-            let col_w = (panel[2] - panel[0] - 5.0 * pad) / 2.0;
-            let max_chars = (col_w / (px as f32 * 0.53)).max(16.0) as usize;
-            let needle = self.hud.help_search.to_lowercase();
-            let mut left: Vec<String> = Vec::new();
-            let mut right: Vec<String> = Vec::new();
-            for entry in HELP.iter().skip(1) {
-                let text = nv_text::tr(entry).into_owned();
-                if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
-                    continue;
+                if let Some((k, tw, th)) = self.overlay(&[search]) {
+                    let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, y, colour);
+                    y += th;
                 }
-                let col = if left.len() <= right.len() { &mut left } else { &mut right };
-                col.extend(wrap_help(&text, max_chars));
-                col.push(String::new());
             }
-            let help_top = panel[1] + 4.0 * d + title_h + search_h + line_h * 0.5;
-            let help_bottom = (footer_y - line_h * 0.3).max(help_top + line_h);
-            // The overlay pads its rows above and below: leave that room so the last line never reaches the credits.
-            let text_pad = (7.0 * d).round();
-            let rows = (((help_bottom - help_top - 2.0 * text_pad).max(line_h)) / line_h).floor() as usize;
-            let max_scroll = left.len().max(right.len()).saturating_sub(rows);
-            self.hud.help_scroll = self.hud.help_scroll.min(max_scroll);
-            let (scroll, col_step, x0) = (self.hud.help_scroll, col_w + pad, panel[0] + pad);
-            for (col, x) in [(&left, x0), (&right, x0 + col_step)] {
-                let end = (scroll + rows).min(col.len());
-                if scroll < end {
-                    let lines = col[scroll..end].to_vec();
-                    if let Some((k, _, _)) = self.overlay(&lines) {
-                        let _ = self.renderer.draw_overlay(k, x, help_top, text_c);
+            let top = y + line_h * 0.5;
+            let hint = if credits { "Tab: back to the keys  ·  Esc: close" } else { "Tab: credits and licences  ·  Esc: close" };
+            let hint_h = self.overlay(&[nv_text::tr(hint).into_owned()]).map(|(_, _, th)| th).unwrap_or(line_h);
+            let bottom = (panel[3] - hint_h - 6.0 * d).max(top + line_h);
+            let rows_fit = (((bottom - top).max(line_h)) / line_h).floor() as usize;
+            self.hud.help_rows = rows_fit.max(1);
+
+            if credits {
+                // Every credit line again, with its links clickable where they are drawn: the open-source licence
+                // credit stays reachable, it just moved off the keys page.
+                let lines = nv_core::about::credit_lines();
+                self.hud.help_extent = lines.len();
+                let max_scroll = lines.len().saturating_sub(self.hud.help_rows);
+                self.hud.help_scroll = self.hud.help_scroll.min(max_scroll);
+                let scroll = self.hud.help_scroll;
+                for (i, l) in lines.iter().enumerate().skip(scroll).take(self.hud.help_rows) {
+                    let shown = if l.is_empty() { " ".to_string() } else { l.clone() };
+                    let Some((k, tw, th)) = self.overlay_small(&[shown]) else { continue };
+                    let (x, ly) = ((w - tw) / 2.0, top + (i - scroll) as f32 * line_h);
+                    let link = nv_core::about::link_of(l);
+                    let colour = if link.is_some() { ui::link(1.0) } else { text_c };
+                    let _ = self.renderer.draw_overlay(k, x, ly, colour);
+                    if let Some(url) = link {
+                        let _ = self.renderer.fill_rect([x, ly + th - 4.0 * d, x + tw, ly + th - 3.0 * d], ui::link(0.8));
+                        self.hud.links.push(([x, ly, x + tw, ly + th], url));
                     }
                 }
-            }
-            if left.is_empty() && right.is_empty() {
-                let none = nv_text::tr("Nothing matches what was typed.").into_owned();
-                if let Some((k, tw, _)) = self.overlay(&[none]) {
-                    let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, help_top + line_h, dim_c);
+            } else {
+                // Two columns: the key (on a cap) and what it does, wrapped to their own widths.
+                let key_w = (content_w * 0.34).max(120.0 * d);
+                let act_w = content_w - key_w - 4.0 * d;
+                let max_key = (key_w / (px as f32 * 0.53)).max(10.0) as usize;
+                let max_act = (act_w / (px as f32 * 0.53)).max(16.0) as usize;
+                let rows = help_rows(&self.hud.help_search, max_key, max_act);
+                let extent: usize = rows.iter().map(HelpRow::height).sum();
+                self.hud.help_extent = extent;
+                let max_scroll = extent.saturating_sub(self.hud.help_rows);
+                self.hud.help_scroll = self.hud.help_scroll.min(max_scroll);
+                let scroll = self.hud.help_scroll;
+                let (x_key, x_act) = (panel[0] + pad, panel[0] + pad + key_w);
+                let mut at = 0usize;
+                for row in &rows {
+                    let hgt = row.height();
+                    let start = at;
+                    at += hgt;
+                    if start < scroll {
+                        continue; // above the first line shown: a row cut by the top edge is skipped, not drawn half
+                    }
+                    let ry = top + (start - scroll) as f32 * line_h;
+                    if ry + hgt as f32 * line_h > bottom + 1.0 {
+                        break;
+                    }
+                    if row.header {
+                        if let Some((k, tw, th)) = self.overlay_px(&row.key, px, cap_pad) {
+                            let _ = self.renderer.draw_overlay(k, x_key, ry, text_c);
+                            let _ = self.renderer.fill_rect([x_key, ry + th - 3.0 * d, x_key + tw, ry + th - 2.0 * d], ui::accent(0.8));
+                        }
+                    } else if !row.key.is_empty() {
+                        if let Some((k, kw, kh)) = self.overlay_px(&row.key, px, cap_pad) {
+                            let _ = self.renderer.fill_rect([x_key, ry, x_key + kw, ry + kh], ui::tile(1.0));
+                            let _ = self.renderer.draw_overlay(k, x_key, ry, text_c);
+                        }
+                        if let Some((ak, _, _)) = self.overlay_px(&row.action, px, cap_pad) {
+                            let _ = self.renderer.draw_overlay(ak, x_act, ry, text_c);
+                        }
+                    }
+                }
+                if rows.is_empty() {
+                    let none = nv_text::tr("Nothing matches what was typed.").into_owned();
+                    if let Some((k, tw, _)) = self.overlay(&[none]) {
+                        let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, top + line_h, text_c);
+                    }
+                }
+                // Where the page is: a thin thumb on the right when there is more than one screenful.
+                if max_scroll > 0 {
+                    let track = [panel[2] - 7.0 * d, top, panel[2] - 3.0 * d, bottom];
+                    let _ = self.renderer.fill_rect(track, ui::dim(0.18));
+                    let span = track[3] - track[1];
+                    let frac = self.hud.help_rows as f32 / (max_scroll + self.hud.help_rows) as f32;
+                    let th = (span * frac).clamp(8.0 * d, span);
+                    let ty = track[1] + (span - th) * (scroll as f32 / max_scroll as f32);
+                    let _ = self.renderer.fill_rect([track[0], ty, track[2], ty + th], ui::accent(0.75));
                 }
             }
-            self.hud.help_lines = (left, right);
-            self.hud.help_rows = rows;
-            // Where the page is: a thin thumb on the right when there is more than one screenful.
-            if max_scroll > 0 {
-                let track = [panel[2] - 7.0 * d, help_top, panel[2] - 3.0 * d, help_bottom];
-                let _ = self.renderer.fill_rect(track, ui::dim(0.18));
-                let span = track[3] - track[1];
-                let frac = rows as f32 / (max_scroll + rows) as f32;
-                let th = (span * frac).clamp(8.0 * d, span);
-                let ty = track[1] + (span - th) * (scroll as f32 / max_scroll as f32);
-                let _ = self.renderer.fill_rect([track[0], ty, track[2], ty + th], ui::accent(0.75));
+
+            // Footer: the keys this page takes itself (everything else is swallowed while it is open).
+            if let Some((k, tw, th)) = self.overlay(&[nv_text::tr(hint).into_owned()]) {
+                let _ = self.renderer.draw_overlay(k, (w - tw) / 2.0, panel[3] - th - 4.0 * d, text_c);
             }
         }
 
@@ -451,11 +669,10 @@ impl App {
 
         self.draw_disk_badge();
 
-        // Playback bar, the viewer controls on the left edge, the NuEditor mock-up.
+        // Playback bar, the viewer controls on the left edge, the film strip.
         self.draw_controls();
         self.draw_sidebar();
         self.draw_strip();
-        self.draw_editor();
 
         self.draw_pick();
         self.draw_menubar();
@@ -581,8 +798,32 @@ mod tests {
 
     #[test]
     fn help_shows_the_version_number() {
-        assert!(HELP[0].starts_with("NuViewer "));
-        assert!(HELP[0].contains(env!("CARGO_PKG_VERSION")), "{}", HELP[0]);
+        let title = help_title(false);
+        assert!(title.starts_with("NuViewer "), "{title}");
+        assert!(title.contains(env!("CARGO_PKG_VERSION")), "{title}");
+    }
+
+    #[test]
+    fn help_is_grouped_and_the_search_keeps_only_what_matches() {
+        // Every entry is a real key | action pair, and the categories are not empty.
+        for (category, entries) in HELP {
+            assert!(!category.is_empty());
+            assert!(!entries.is_empty(), "{category}");
+            for (key, action) in *entries {
+                assert!(!key.is_empty() && !action.is_empty(), "{category}: {key} / {action}");
+            }
+        }
+        let all = help_rows("", 40, 60);
+        // A search on a key finds it (and its category heading), a search on the words finds it too.
+        let zoom = help_rows("ctrl+wheel", 40, 60);
+        assert!(!zoom.is_empty() && zoom.len() < all.len(), "{}", zoom.len());
+        assert!(zoom.iter().any(|r| r.key.iter().any(|l| l.contains("Ctrl+wheel"))));
+        let delete = help_rows("recycle bin", 40, 60);
+        assert!(delete.iter().any(|r| r.action.iter().any(|l| l.contains("Recycle Bin"))));
+        // A needle that matches nothing leaves no rows (and no headings).
+        assert!(help_rows("no such key at all", 40, 60).is_empty());
+        // Rows never overflow their column.
+        assert!(all.iter().all(|r| r.key.iter().all(|l| l.chars().count() <= 40) && r.action.iter().all(|l| l.chars().count() <= 60)));
     }
 
     #[test]
@@ -594,6 +835,19 @@ mod tests {
         // A single word longer than the column is cut, so a long address can never overflow.
         assert!(wrap_help("https://discord.com/channels/1572474506872750212/1572474507363491842", 20).iter().all(|l| l.chars().count() <= 20));
         assert_eq!(wrap_help("", 20), [""]);
+    }
+
+    #[test]
+    fn help_rows_are_at_least_a_key_cap_apart_at_every_scale() {
+        // A cap is the overlay bitmap of one text line: the line height plus the small pad on both sides. The row
+        // step must leave a real gap under it, or the next cap covers the lower half of the text (scale 1, 1.5, 2).
+        for d in [1.0f32, 1.5, 2.0] {
+            let px = (15.0 * d).round() as i32;
+            let cap_pad = (2.0 * d).round() as i32;
+            let cap_h = (px as f32 * 1.35).round() + 2.0 * cap_pad as f32;
+            let step = help_line_h(px, d);
+            assert!(step - cap_h >= 2.0 * d, "scale {d}: a cap of {cap_h} px in a row of {step} px");
+        }
     }
 
     #[test]

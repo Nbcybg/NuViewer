@@ -1,4 +1,5 @@
 param([string]$Exe, [string]$File, [string]$Out, [int]$WaitMs = 2500, [string]$ExtraArgs = "")
+. (Join-Path $PSScriptRoot 'job.ps1')   # the program started below is closed when this script ends
 # Starts a program on a file, waits, captures its window with PrintWindow (no real input is sent anywhere), closes it.
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging; using System.Text;
@@ -31,7 +32,8 @@ if ($ExtraArgs -ne "") { $args2 += $ExtraArgs.Split(" ") }
 $p = Start-Process -FilePath $Exe -ArgumentList $args2 -PassThru
 Start-Sleep -Milliseconds $WaitMs
 $h = [Cap]::Find([uint32]$p.Id)
-if ($h -eq [IntPtr]::Zero) { "NO WINDOW (exited: $($p.HasExited))"; exit 1 }
+if ($h -eq [IntPtr]::Zero) { "NO WINDOW (exited: $($p.HasExited))"; Stop-Started; exit 1 }
 [Cap]::Shot($h, $Out)
 "captured $Out"
 Stop-Process -Id $p.Id -Force
+Stop-Started

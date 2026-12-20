@@ -246,9 +246,14 @@ const MIN_OUT: f32 = 0.05;
             }
             return;
         }
+        // Every value the geometry uses, as bits (f32 is not Eq): a change in any of them rebuilds the base.
+        let bits: Vec<u32> = [P::Angle, P::Pitch, P::Yaw, P::Zoom, P::ShiftX, P::ShiftY, P::Fisheye, P::FisheyeCx, P::FisheyeCy].iter().map(|&p| rec.get(p).to_bits()).collect();
         let key = format!(
-            "{:?}",
-            (&rec.retouch, rec.get(P::Angle).to_bits(), rec.quarter_turns, rec.flip_h, rec.flip_v, rec.crop.map(|c| (c.x.to_bits(), c.y.to_bits(), c.w.to_bits(), c.h.to_bits())), rec.get(P::Pitch).to_bits(), rec.get(P::Yaw).to_bits(), rec.get(P::Zoom).to_bits(), rec.get(P::Fisheye).to_bits())
+            "{:?}|{:?}|{:?}|{:?}",
+            &rec.retouch,
+            bits,
+            rec.crop.map(|c| (c.x.to_bits(), c.y.to_bits(), c.w.to_bits(), c.h.to_bits())),
+            (rec.quarter_turns, rec.flip_h, rec.flip_v)
         );
         if matches!(&self.view.base, Some((have, _)) if *have == key) {
             return;
@@ -359,6 +364,7 @@ const MIN_OUT: f32 = 0.05;
     /// Redraw the scope bitmap from the pixels that are on screen.
     pub(super) fn update_scope(&mut self, shown: &Pixels) {
         if self.view.scope == Scope::Off {
+            self.pending_scope = None;
             return;
         }
         let d = self.dpi;
@@ -388,6 +394,11 @@ const MIN_OUT: f32 = 0.05;
         if let Some(r) = &mut self.renderer {
             let img = Image::new(bmp.w, bmp.h, bmp.rgba);
             let _ = r.upload(ID_SCOPE, &img);
+            self.pending_scope = None;
+        } else {
+            // The GPU is not up yet (the first frame is painted on the CPU): keep the graph so `upload_all` can put it on
+            // the GPU the moment it exists, instead of an empty graph box until the scope is switched.
+            self.pending_scope = Some(bmp);
         }
     }
 

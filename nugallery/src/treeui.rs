@@ -503,8 +503,8 @@ impl App {
     /// drag is ours (so the folder under the pointer can be lit up); once the pointer leaves, Windows' own drag takes over.
     pub fn begin_drag(&mut self) {
         let paths = self.picked_paths();
-        // A collection gathers files from many folders, so they do not share the listing's folder.
-        if paths.is_empty() || (!self.listing.is_collection() && paths.iter().any(|p| p.parent().map(|d| !same_dir(d, &self.listing.dir)).unwrap_or(true))) {
+        // A collection gathers files from many folders (and so does a search), so they do not share the listing's folder.
+        if paths.is_empty() || (!self.listing.is_collection() && !self.listing.is_search() && paths.iter().any(|p| p.parent().map(|d| !same_dir(d, &self.listing.dir)).unwrap_or(true))) {
             return;
         }
         self.drag = Some(DragState { paths, target: None, hover: None, op: None });

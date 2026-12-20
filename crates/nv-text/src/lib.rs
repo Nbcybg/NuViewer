@@ -122,19 +122,38 @@ pub fn t(key: &str) -> &'static str {
 /// A phrase written in English in the code, in the language in use: the translation file has the phrase as a key
 /// (`Previous picture = ...`); without one the phrase itself comes back. Anything after a tab (a shortcut) is kept as it is.
 pub fn tr(phrase: &str) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
     if !TRANSLATING.load(std::sync::atomic::Ordering::Relaxed) || phrase.is_empty() {
-        return Cow::Borrowed(phrase);
+        return std::borrow::Cow::Borrowed(phrase);
     }
+    translate(&table().read().unwrap(), phrase)
+}
+
+/// `tr` for one table: the text before a tab is the key (an exact match wins); an indented text is also looked up without
+/// its indent, which goes back in front of the translation (the language file trims every line, so it holds the bare
+/// phrase); the tab tail is kept as it is.
+fn translate<'a>(m: &HashMap<String, &'static str>, phrase: &'a str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
     let (text, tail) = match phrase.split_once(char::from(9)) {
         Some((a, b)) => (a, Some(b)),
         None => (phrase, None),
     };
     // Menu labels carry '&' for the key letter: the phrase in the file is without it, and so is the shortcut key of the translation.
-    let found = table().read().unwrap().get(text).copied();
+    let (found, indent) = match m.get(text).copied() {
+        Some(t) => (Some(t), ""),
+        None => {
+            let bare = text.trim_start();
+            let indent = &text[..text.len() - bare.len()];
+            if indent.is_empty() {
+                (None, "")
+            } else {
+                (m.get(bare).copied(), indent)
+            }
+        }
+    };
     match (found, tail) {
-        (Some(t), Some(tail)) => Cow::Owned(format!("{t}{}{tail}", char::from(9))),
-        (Some(t), None) => Cow::Borrowed(t),
+        (Some(t), Some(tail)) => Cow::Owned(format!("{indent}{t}{}{tail}", char::from(9))),
+        (Some(t), None) if indent.is_empty() => Cow::Borrowed(t),
+        (Some(t), None) => Cow::Owned(format!("{indent}{t}")),
         (None, _) => Cow::Borrowed(phrase),
     }
 }
@@ -210,6 +229,15 @@ mod tests {
             assert!(seen.insert(k.trim().to_string()), "duplicate key {k}");
             assert!(!v.trim().is_empty(), "empty text for {k}");
         }
+    }
+
+    #[test]
+    fn an_indented_phrase_is_translated_without_losing_its_indent() {
+        let m = parse("Fit to screen = พอดีหน้าจอ");
+        assert_eq!(translate(&m, "          Fit to screen"), "          พอดีหน้าจอ");
+        assert_eq!(translate(&m, "Fit to screen"), "พอดีหน้าจอ", "no indent added where there was none");
+        assert_eq!(translate(&m, "  Fit to screen\tF"), "  พอดีหน้าจอ\tF", "the shortcut after the tab is kept");
+        assert_eq!(translate(&m, "  Not in the table"), "  Not in the table", "an unknown phrase comes back as it was");
     }
 
     #[test]

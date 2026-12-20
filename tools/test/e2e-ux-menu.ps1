@@ -111,8 +111,8 @@ if ($m) {
         # Skin check: the panel colour of nu-dark (0x202225) must dominate the menu body.
         $px = $bm.GetPixel(40, [int]($bm.Height / 2)); $dark = ($px.R -lt 80 -and $px.G -lt 80 -and $px.B -lt 90)
         Check "the menu is drawn in the skin colours, not the system's  [$($px.R),$($px.G),$($px.B)]" $dark
-    }
-}
+    } else { Check 'block under $bm' $false 'the window, menu or file it waits for was missing' }
+} else { Check 'block under $m' $false 'the window, menu or file it waits for was missing' }
 
 Write-Host "`n[2] Opening the groups with the keyboard (Down, Right)"
 $groups = [ordered]@{ 'go-to' = 7; 'zoom' = 8; 'rotate' = 9; 'view' = 10; 'sort' = 11; 'rating' = 12; 'file' = 15; 'tools' = 21 }
@@ -120,8 +120,10 @@ foreach ($g in $groups.Keys) {
     Close-Menus; Start-Sleep -Milliseconds 400
     Right-Click $cx $cy; [void](Wait-Menu 1); Start-Sleep -Milliseconds 300
     for ($i = 0; $i -lt $groups[$g]; $i++) { Menu-Key 0x28 120 }
-    Menu-Key 0x27 500    # Right = open the submenu
-    $all = Menus
+    Menu-Key 0x27 100    # Right = open the submenu
+    # The submenu window is made on demand: a busy machine can take longer than a fixed wait.
+    $all = Wait-Until { $x = Menus; if ($x.Count -ge 2) { $x } } 3000
+    if ($null -eq $all) { $all = Menus }
     if ($all.Count -ge 2) {
         $hs = [In]::SendMessage($all[0], 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
         $cnt = [In]::GetMenuItemCount($hs)
@@ -160,7 +162,7 @@ Check 'restart works' $ok
 $r = New-Object In+RECT; [void][In]::GetWindowRect($script:win, [ref]$r)
 Right-Click $cx $cy; $mm = Wait-Menu 1
 if ($mm) { $b = Shot-Window $mm[0] '04-after-restart-menu.png'; $c = $b.GetPixel(30, 100)
-    Check ("the skin chosen last time is still the one in use (Jet Black)  [#{0:X2}{1:X2}{2:X2}]" -f $c.R, $c.G, $c.B) ($c.R -lt 20 -and $c.G -lt 20 -and $c.B -lt 20) }
+    Check ("the skin chosen last time is still the one in use (Jet Black)  [#{0:X2}{1:X2}{2:X2}]" -f $c.R, $c.G, $c.B) ($c.R -lt 20 -and $c.G -lt 20 -and $c.B -lt 20) } else { Check 'the skin chosen last time is still the one in use (Jet Black)' $false 'no menu' }
 Close-Menus
 New-Item -ItemType File (Join-Path $work 'extra-zz.jpg') -Force | Out-Null
 Copy-Item (Join-Path $work 'sunset.jpg') (Join-Path $work 'extra-zz.jpg') -Force
@@ -175,7 +177,7 @@ $w = Wait-Until { if (Test-Path $dst) { Get-Item $dst } } 6000
 Check 'Save as writes a PNG copy in another format' ($null -ne $w -and $w.Length -gt 1000)
 if ($w) {
     $b = [System.Drawing.Image]::FromFile($dst); Check "the copy is a real PNG of the same size  [$($b.Width)x$($b.Height)]" ($b.Width -eq 1600 -and $b.Height -eq 1000); $b.Dispose()
-}
+} else { Check 'block under $w' $false 'the window, menu or file it waits for was missing' }
 
 
 Write-Host "`n[5] NuGallery: the same menu painter and skin (Azure, a light one)"
@@ -197,14 +199,16 @@ if (Test-Path $gexe) {
         if ($gm) { $hb = [Ux]::Stats([In]::SendMessage($gm[0], 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)); Write-Host "      gallery menu: $($hb[0]) lines, $($hb[1]) separators, $($hb[2]) submenus"
             $b = Shot-Window $gm[0] '05-gallery-menu.png'; $mc = Mode-Colour $b
             Check "the gallery menu is drawn in Azure (panel F3F3F3)  [#$mc]" ($mc -eq 'F3F3F3')
-            Check "the gallery's first level is short too (at most 32 lines)  [$($hb[0])]" ($hb[0] -le 32) }
+            Check "the gallery's first level is short too (at most 32 lines)  [$($hb[0])]" ($hb[0] -le 32) } else { Check 'block under $gm' $false 'the window, menu or file it waits for was missing' }
         Close-Menus
         $script:viewer = $null
-    }
+    } else { Check 'the gallery menu opens' $false 'did not run: $gw' }
     if (-not $gp.HasExited) { $gp.Kill() }
+    Stop-Started   # the gallery the viewer handed over to must not stay
 } else { Skip 'NuGallery' "no nugallery.exe next to $Exe" }
 
 Close-Viewer
+Stop-Started
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "`nResults: $script:pass passed, $script:fail failed, $script:skip skipped.  Pictures: $Shots"
 if ($script:fail -gt 0) { exit 1 }

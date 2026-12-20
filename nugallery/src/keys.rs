@@ -38,6 +38,8 @@ pub enum GAction {
     Borderless,
     NewFolder,
     Search,
+    /// The advanced search dialog (name, type, size, date, rating ...).
+    AdvancedSearch,
     FocusPath,
     Print,
     MakePdf,
@@ -107,13 +109,14 @@ const GALLERY_ACTIONS: &[Def] = &[
     d!(Borderless, "borderless", ["Shift+F11"]),
     d!(NewFolder, "gallery.new_folder", ["Ctrl+N"]),
     d!(Search, "gallery.search", ["Ctrl+F"]),
+    d!(AdvancedSearch, "gallery.search_advanced", ["Ctrl+Shift+F"]),
     d!(FocusPath, "gallery.focus_path", ["Ctrl+L"]),
     d!(Print, "gallery.print", ["Ctrl+P"]),
     d!(MakePdf, "gallery.make_pdf", ["Ctrl+Shift+P"]),
     d!(MakeSlideshow, "gallery.make_slideshow", []),
     d!(ExtractArchive, "gallery.extract_archive", ["Ctrl+Shift+E"]),
     d!(Share, "share", ["Ctrl+Shift+H"]),
-    d!(ExtractFrames, "extract_frames", ["Ctrl+Shift+F"]),
+    d!(ExtractFrames, "extract_frames", ["Ctrl+Shift+M"]),
     d!(PickColour, "pick_colour", ["K"]),
     d!(Palette, "palette", ["Ctrl+K"]),
     d!(RawLook, "raw_look", ["Shift+R"]),
@@ -145,15 +148,27 @@ impl GalleryKeys {
     pub fn new(overrides: &HashMap<String, String>) -> GalleryKeys {
         let mut map = HashMap::new();
         let mut ordered = Vec::new();
+        // The user's overrides are laid down first: an override takes its key from another command's default instead
+        // of being dropped because that default came earlier in the table. A broken override falls back to the
+        // built-in key (the command is never lost).
+        let mut remapped: HashMap<GAction, Vec<Chord>> = HashMap::new();
         for def in GALLERY_ACTIONS {
-            let chords: Vec<Chord> = match overrides.get(def.id) {
-                Some(text) => parse_chords(text).unwrap_or_else(|_| default_chords(def)),
-                None => default_chords(def),
-            };
-            for c in chords {
-                if !map.contains_key(&c) {
-                    map.insert(c, def.action);
-                    ordered.push((c, def.action));
+            if let Some(text) = overrides.get(def.id) {
+                remapped.insert(def.action, parse_chords(text).unwrap_or_else(|_| default_chords(def)));
+            }
+        }
+        for pass in [true, false] {
+            for def in GALLERY_ACTIONS {
+                let is_remapped = remapped.contains_key(&def.action);
+                if is_remapped != pass {
+                    continue;
+                }
+                let chords = remapped.get(&def.action).cloned().unwrap_or_else(|| default_chords(def));
+                for c in chords {
+                    if !map.contains_key(&c) {
+                        map.insert(c, def.action);
+                        ordered.push((c, def.action));
+                    }
                 }
             }
         }
@@ -204,16 +219,14 @@ impl crate::app::App {
             CopyTo => self.transfer_selected(false),
             MoveTo => self.transfer_selected(true),
             Undo => self.undo_last(),
-            Refresh => self.refresh(Vec::new()),
+            Refresh => self.refresh_all(),
             Settings => self.launch_viewer_settings(),
-            Help => {
-                self.help = !self.help;
-                nv_win::invalidate(self.hwnd);
-            }
+            Help => self.toggle_help(),
             Fullscreen => crate::draw::toggle_fullscreen(self),
             Borderless => crate::draw::toggle_borderless(self),
             NewFolder => self.new_folder(),
             Search => self.focus_search(),
+            AdvancedSearch => self.advanced_search(),
             FocusPath => self.focus_path_box(),
             Print => self.print_selected(),
             MakePdf => self.make_pdf(),
@@ -272,7 +285,7 @@ pub fn cmd_action(cmd: &Cmd) -> Option<GAction> {
         Slideshow => Some(G::Slideshow),
         NuEditor => Some(G::Edit),
         EditWith(_) | ChooseProgram | SetUpPrograms => None,
-        ShowLocation | OpenFolderInExplorer => None,
+        ShowLocation | OpenFolderInExplorer | OpenFileFolder => None,
         Refresh | ClearThumbs => Some(G::Refresh),
         Shuffle => Some(G::Shuffle),
         SelectItem | SelectInvert => None,
@@ -300,6 +313,8 @@ pub fn cmd_action(cmd: &Cmd) -> Option<GAction> {
         GroupBy(_) | GroupDir(_) => None,
         GroupCycle => Some(G::GroupCycle),
         Show(_) | ToggleFolders | ToggleHidden | ToggleNames => None,
+        Scope(_) | ClearSearch => None,
+        AdvancedSearch => Some(G::AdvancedSearch),
         RawLook => Some(G::RawLook),
         View(_) => None,
         PinTop => Some(G::PinTop),
@@ -373,6 +388,30 @@ mod tests {
         // A broken override falls back to the built-in key instead of losing the command.
         o.insert("copy_image".to_string(), "Nonsense".to_string());
         assert_eq!(GalleryKeys::new(&o).lookup(0x43, true, false, false), Some(GAction::CopyFile));
+    }
+
+    #[test]
+    fn an_override_wins_over_another_commands_default() {
+        // Rename takes Delete: Delete's own default must give way (it used to be kept, silently dropping the override).
+        let mut o = HashMap::new();
+        o.insert("rename".to_string(), "Delete".to_string());
+        let k = GalleryKeys::new(&o);
+        assert_eq!(k.lookup(0x2E, false, false, false), Some(GAction::Rename));
+        assert_eq!(k.lookup(0x71, false, false, false), None, "the old F2 of rename is gone");
+        assert!(k.chords_of(GAction::Delete).is_empty(), "Delete lost its key");
+        assert_eq!(k.hint(GAction::Rename), "Delete");
+        assert_eq!(k.hint(GAction::Delete), "");
+    }
+
+    #[test]
+    fn an_override_also_wins_over_an_earlier_commands_default() {
+        // Open is the first command in the table: F2 still goes to Open, not to Rename's default.
+        let mut o = HashMap::new();
+        o.insert("gallery.open".to_string(), "F2".to_string());
+        let k = GalleryKeys::new(&o);
+        assert_eq!(k.lookup(0x71, false, false, false), Some(GAction::Open));
+        assert!(k.chords_of(GAction::Rename).is_empty());
+        assert_eq!(k.lookup(0x20, false, false, false), None, "Space is no longer open");
     }
 
     #[test]

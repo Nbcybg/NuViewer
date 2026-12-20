@@ -17,11 +17,15 @@ pub struct Hdr {
     /// The picture the exposure was set for: another picture starts at its own.
     exposure_for: u64,
     looked: Instant,
+    /// HDR was given up for the rest of the run after two device losses within ten minutes (see `device_lost`).
+    pub(crate) forced_off: bool,
+    /// The HDR setting the output was last set up for: a change of it lifts the two-loss rule.
+    last_choice: HdrOutput,
 }
 
 impl Hdr {
     pub fn new() -> Hdr {
-        Hdr { exposure_for: 0, looked: Instant::now() }
+        Hdr { exposure_for: 0, looked: Instant::now(), forced_off: false, last_choice: HdrOutput::Auto }
     }
 }
 
@@ -93,9 +97,15 @@ impl App {
         }
     }
 
-    /// Settings > Colour > HDR output.
+    /// Settings > Colour > HDR output. The two-loss rule (see `device_lost`) keeps HDR off until the HDR
+    /// setting itself is changed.
     pub fn apply_hdr_setting(&mut self) {
-        let result = self.renderer.set_hdr(self.hwnd, choice(self.settings.hdr_output));
+        if self.settings.hdr_output != self.hdr.last_choice {
+            self.hdr.forced_off = false; // the user chose again: the two-loss rule starts over
+            self.hdr.last_choice = self.settings.hdr_output;
+        }
+        let choice = if self.hdr.forced_off { HdrChoice::Off } else { choice(self.settings.hdr_output) };
+        let result = self.renderer.set_hdr(self.hwnd, choice);
         self.hdr.looked = Instant::now();
         self.output_changed(result);
     }
@@ -103,6 +113,9 @@ impl App {
     /// Before a frame: has the window come to another screen, or HDR been switched on or off? Looked at every few
     /// seconds at most (or at once with `now`).
     pub fn check_output(&mut self, now: bool) {
+        if self.renderer.is_lost() {
+            return; // the device is made again first (device_lost::recover_device sets the output up)
+        }
         if !now && self.hdr.looked.elapsed() < LOOK_AGAIN {
             return;
         }

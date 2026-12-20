@@ -3,12 +3,13 @@
 # so it is safe while a game has the focus. Scratch files, scratch settings, scratch backups.
 #
 #   powershell -File tools\test\e2e-editor.ps1 [-Exe path\to\nueditor.exe]
-param([string]$Exe = 'T:\cargo-target\NuViewer\release\nueditor.exe')
+param([string]$Exe = 'T:\cargo-target\NuViewer\release\nueditor.exe', [string]$ShotDir = '')
 . (Join-Path $PSScriptRoot 'lib.ps1')
 
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Ed {
@@ -26,6 +27,34 @@ public static class Ed {
         EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(64); GetClassName(h, s, 64); if (s.ToString() == cls) r.Add(h); } return true; }, IntPtr.Zero);
         return r;
     }
+    // How many pixels in the rectangle are brighter than min (R+G+B), for "is there a graph there".
+    public static int Bright(Bitmap b, int x, int y, int w, int h, int min) {
+        int n = 0;
+        int x1 = Math.Min(b.Width, x + w), y1 = Math.Min(b.Height, y + h);
+        for (int yy = Math.Max(0, y); yy < y1; yy++)
+            for (int xx = Math.Max(0, x); xx < x1; xx++) {
+                var c = b.GetPixel(xx, yy);
+                if (c.R + c.G + c.B > min) n++;
+            }
+        return n;
+    }
+    // Rows of a band that hold text: [first, last, number of separate lines].
+    public static int[] TextBands(Bitmap b, int x, int y, int w, int h, int min) {
+        var hit = new bool[h];
+        for (int yy = 0; yy < h; yy++)
+            for (int xx = x; xx < x + w; xx++) {
+                var c = b.GetPixel(xx, y + yy);
+                if (c.R + c.G + c.B > min) { hit[yy] = true; break; }
+            }
+        int first = -1, last = -1, bands = 0;
+        for (int i = 0; i < h; i++) {
+            if (!hit[i]) continue;
+            if (first < 0) first = i;
+            last = i;
+            if (i == 0 || !hit[i - 1]) bands++;
+        }
+        return new[] { first, last, bands };
+    }
 }
 '@
 
@@ -34,12 +63,18 @@ New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 $env:NUVIEWER_SETTINGS = Join-Path $scratch 'settings.ini'
 Set-Content -Path $env:NUVIEWER_SETTINGS -Value "" -Encoding ASCII
 $env:NUEDITOR_BACKUP_DIR = Join-Path $scratch 'backups'
+# Nothing of the user's is read or written: presets, language and window state live under the scratch folders too.
+$env:APPDATA = Join-Path $scratch 'appdata'
+$env:LOCALAPPDATA = Join-Path $scratch 'localappdata'
+$env:NUEDITOR_PRESET_DIR = Join-Path $scratch 'presets'
+New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA, $env:NUEDITOR_PRESET_DIR | Out-Null
 $env:NUEDITOR_TEST = '1'   # the older panel layout (no graph dock) these scripts' coordinates assume
 
 if (-not (Test-Path $Exe)) { Write-Host "no $Exe - build it first (cargo build --release -p nueditor)"; exit 2 }
 $script:ed = $null
 function Open-Editor([string]$file) {
     $name = [IO.Path]::GetFileName($file)
+    Stop-Started   # a leftover editor from the last part must not answer instead of a fresh window
     $p = Start-Process $Exe -ArgumentList @("`"$file`"", '--new-window', '--windowed') -PassThru
     $w = Wait-Until { $p.Refresh(); if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -like "*$name*" -and $p.MainWindowTitle -like '*first image*') { $p.MainWindowHandle } } 15000
     Start-Sleep -Milliseconds 600
@@ -77,6 +112,28 @@ function Drag-Slider([int]$n, [double]$t) {
     $p = Track-At $n $t
     Btn-Down $p[0] $p[1]
     Btn-Up $p[0] $p[1]
+}
+# Where client (0,0) sits in the PrintWindow bitmap (the window has a frame around the client).
+function Client-Offset {
+    $r = New-Object In+RECT; [void][In]::GetWindowRect($script:win, [ref]$r)
+    $off = [Math]::Max(0, [int](($r.R - $r.L) - (Client).R) / 2); $top = ($r.B - $r.T) - (Client).B - $off
+    return @($off, $top)
+}
+# Bright pixels (R+G+B > min) of a client rectangle, for reading a graph off the screen.
+function Bright-Count([int]$x, [int]$y, [int]$w, [int]$h, [int]$min) {
+    $b = Grab; $o = Client-Offset
+    $n = [Ed]::Bright($b, $x + $o[0], $y + $o[1], $w, $h, $min)
+    $b.Dispose()
+    return $n
+}
+function Make-Gradient([string]$path, [int]$w, [int]$h) {
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(0, 0, 0)), ([System.Drawing.Color]::FromArgb(255, 255, 255)), 0.0
+    $g.FillRectangle($br, $rect)
+    $br.Dispose(); $g.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }
 function Press-Key([int]$vk, [int]$mods = 0) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds 350 }
 function Leave-With([int]$buttonId) {
@@ -223,11 +280,50 @@ try {
         [void][Ed]::PostMessage($f, 0x0111, [IntPtr]2, [IntPtr]::Zero)   # Keep editing (cancel)
         Start-Sleep -Milliseconds 400
         Check 'Keep editing leaves the editor open' (-not $script:ed.HasExited)
+    } else { Check 'the default button is Burn in (id 10)' $false 'did not run: $f' }
+
+    # ---- the graph in the panel from the first GPU frame (#1), the key hints at 1280x800 (#9) ----
+    # The real layout has the graph dock at the top of the panel; NUEDITOR_TEST=dock keeps the test state line in the title.
+    $env:NUEDITOR_TEST = 'dock'
+    $grad = Join-Path $scratch 'gradient.png'; Make-Gradient $grad 1600 1000
+    foreach ($mode in 'histogram', 'parade', 'vector') {
+        # A fresh start per graph: what is checked is the first frame, before any key press.
+        Set-Content -Path $env:NUVIEWER_SETTINGS -Value "editor_graph = $mode" -Encoding ASCII
+        Check "opens a gradient with the $mode graph" (Open-Editor $grad)
+        if (-not $script:win) { continue }
+        $sc = Scale; $cl = Client
+        $gx = [int](($cl.R - 300.0 * $sc) + 14 * $sc); $gy = [int](80 * $sc)
+        $gw = [int](272 * $sc); $gh = [int](134 * $sc)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $bright = 0
+        while ($sw.ElapsedMilliseconds -lt 3000) {
+            $bright = Bright-Count $gx $gy $gw $gh 150
+            if ($bright -gt 500) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Check "the $mode graph is drawn in the panel from the first frame, without a key press" ($bright -gt 500) "$bright bright pixels after $($sw.ElapsedMilliseconds) ms"
+        if ($mode -eq 'histogram') {
+            # The two hint lines under the buttons must be fully inside the client (they used to be cut by the bottom edge).
+            $lh = [int][Math]::Round(10 * $sc * 1.35)
+            $by = $cl.B - 2 * $sc - (6 * $sc + 16 * $sc + $lh) - 34 * $sc
+            $stripTop = [int]($by + 34 * $sc + 1); $stripH = $cl.B - $stripTop
+            $b = Grab; $o = Client-Offset
+            $rows = [Ed]::TextBands($b, [int](($cl.R - 300.0 * $sc) + 14 * $sc), $stripTop + $o[1], [int](272 * $sc), $stripH, 240)
+            if ($ShotDir) {
+                New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
+                $b.Save((Join-Path $ShotDir 'A-e1-e9-1280x800.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            }
+            $b.Dispose()
+            Check 'both key-hint lines fit inside the client at 1280x800' ($rows[2] -ge 2 -and ($stripTop + $rows[1]) -le ($cl.B - 2)) "lines $($rows[2]), text ends at $($stripTop + $rows[1]) of $($cl.B)"
+        }
+        [void][In]::PostMessage($script:win, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)
+        Check "the $mode editor closes without changes" ([bool](Wait-Until { $script:ed.Refresh(); $script:ed.HasExited } 5000))
     }
 }
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     Stop-Editor
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

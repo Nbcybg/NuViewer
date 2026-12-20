@@ -77,7 +77,7 @@ impl App {
     pub(crate) fn gallery_title(&self) -> String {
         let n = self.items.len();
         if n == 0 {
-            return "NuViewer — no images".into();
+            return crate::hud::no_images_title();
         }
         let sel = self.gallery.selected.min(self.folder.files.len() - 1);
         let name = self.folder.files[sel].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -113,15 +113,20 @@ impl App {
         self.thumb_request(todo);
     }
 
-    /// The gallery is its own program now (NuGallery): start it on this folder with the current picture selected and close
-    /// the viewer. The grid code below is no longer reachable from the viewer and is waiting to be deleted.
+    /// The gallery is its own program now (NuGallery): bring it up on this folder with the current picture selected and
+    /// close the viewer. A gallery that is already running is told directly (no second process), and either way it gets
+    /// the front while this window still exists. The grid code below is no longer reachable from the viewer and is
+    /// waiting to be deleted.
     pub(crate) fn enter_gallery(&mut self) {
         if !self.settle_rotation() {
             return;
         }
         nv_win::remember_window(self.hwnd); // the gallery opens as a window / fullscreen like this one, in the same place
         let target = self.folder.files.get(self.folder.index).cloned().or_else(|| (!self.folder.dir.as_os_str().is_empty()).then(|| self.folder.dir.clone()));
-        if crate::launch_gallery(target.as_deref(), nv_win::is_fullscreen() == false) {
+        let windowed = !nv_win::is_fullscreen();
+        // The path only, never "--enter": a CBZ / ZIP stays a selected file in its folder, as it always did here.
+        let told = crate::tell_gallery(self.hwnd, target.as_deref().map(|p| p.display().to_string()));
+        if told || crate::start_gallery_in_front(self.hwnd, target.as_deref(), windowed) {
             // The gallery shows where we were; it must not be told again when this window closes.
             crate::FROM_GALLERY.store(false, Ordering::Relaxed);
             quit();
@@ -135,7 +140,6 @@ impl App {
         if self.folder.files.is_empty() || !self.settle_rotation() {
             return;
         }
-        self.editor.open = false;
         self.stop_slideshow(false);
         self.mode = Mode::Gallery;
         self.sync_anim(); // stops the timer

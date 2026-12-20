@@ -29,6 +29,8 @@ pub struct Info {
     pub fps: f32,
     pub has_video: bool,
     pub has_audio: bool,
+    /// Short name of the codec ("H.264", "AAC", ...): the video stream's, or the audio one's when there is no video.
+    pub codec: Option<String>,
 }
 
 /// Media time: runs with the wall clock at `speed` while playing; the sound thread nudges it when the sound card drifts.
@@ -152,7 +154,7 @@ impl Player {
         if !p.has_video && !p.has_audio {
             return Err("nothing in this file can be played".into());
         }
-        let info = Info { duration_ms: p.duration_ms, width: p.width, height: p.height, fps: p.fps, has_video: p.has_video, has_audio: p.has_audio };
+        let info = Info { duration_ms: p.duration_ms, width: p.width, height: p.height, fps: p.fps, has_video: p.has_video, has_audio: p.has_audio, codec: p.codec.clone() };
         let sh = Arc::new(Shared {
             quit: AtomicBool::new(false),
             playing: AtomicBool::new(false),

@@ -1,4 +1,4 @@
-//! The heal tools on the picture: clone, heal, remove, patch and red-eye. Strokes are made with the mouse (keys K J M P E, or the
+//! The heal tools on the picture: clone, heal, remove, patch and red-eye. Strokes are made with the mouse (keys L J M P E, or the
 //! strip in the Heal group) and kept in the recipe as `Retouch` entries in 0..1 of the original picture, so they stay on the same
 //! pixels when the turn, flip or crop changes. The engine (`nv_editor::retouch`) does the pixel work; the picture is updated
 //! when a stroke is finished (the brush outline and the path show while it is being made).
@@ -31,7 +31,7 @@ impl App {
             return;
         }
         if self.recipe.keystone_or_fisheye_on() {
-            self.say("The heal tools need Pitch, Yaw, Zoom and Fisheye at zero");
+            self.say("The heal tools need Pitch, Yaw, Zoom, Position and Fisheye at zero");
             return;
         }
         if self.tools.mode == Mode::Crop {
@@ -69,7 +69,7 @@ impl App {
     pub(super) fn heal_key(&mut self, vk: u32) -> bool {
         for (kind, _, _) in TOOL_KINDS {
             let key = match kind {
-                RetouchKind::Clone => 0x4B,
+                RetouchKind::Clone => 0x4C,
                 RetouchKind::Heal => 0x4A,
                 RetouchKind::Remove => 0x4D,
                 RetouchKind::Patch => 0x50,
@@ -103,7 +103,7 @@ impl App {
     }
 
     /// The original-picture point (0..1) under a window point; None outside the picture, or with a keystone or fisheye on
-    /// (the engine's mapping does not cover Pitch / Yaw / Zoom / Fisheye).
+    /// (the engine's mapping does not cover Pitch / Yaw / Zoom / Position / Fisheye).
     pub(super) fn screen_to_source(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let f = self.full.as_ref()?;
         if self.recipe.keystone_or_fisheye_on() {
@@ -156,7 +156,8 @@ impl App {
             }
             RetouchKind::Remove => self.tools.stroke = vec![p],
             RetouchKind::RedEye => {
-                self.push_stroke(Retouch { kind, radius: self.brush_fraction(), source: None, points: vec![p] });
+                let s = self.new_stroke(kind, self.brush_fraction(), None, vec![p]);
+                self.push_stroke(s);
             }
             RetouchKind::Patch => {
                 let inside = self.tools.patch.as_ref().map(|s| point_in_polygon(&s.poly, p)).unwrap_or(false);
@@ -209,7 +210,8 @@ impl App {
                     self.tools.patch = None;
                     if off.0.abs() + off.1.abs() > 0.002 {
                         let src = (poly[0].0 + off.0, poly[0].1 + off.1);
-                        self.push_stroke(Retouch { kind, radius: self.brush_fraction() * 0.5, source: Some(src), points: poly });
+                        let s = self.new_stroke(kind, self.brush_fraction() * 0.5, Some(src), poly);
+                        self.push_stroke(s);
                     }
                     return;
                 }
@@ -235,7 +237,13 @@ impl App {
             }
             _ => None,
         };
-        self.push_stroke(Retouch { kind, radius: self.brush_fraction(), source, points: stroke });
+        let s = self.new_stroke(kind, self.brush_fraction(), source, stroke);
+        self.push_stroke(s);
+    }
+
+    /// A stroke as the Heal group's brush settings make it: the feather and opacity sliders, and on.
+    fn new_stroke(&self, kind: RetouchKind, radius: f32, source: Option<(f32, f32)>, points: Vec<(f32, f32)>) -> Retouch {
+        Retouch { kind, radius, feather: (self.tools.feather / 100.0).clamp(0.0, 1.0), opacity: (self.tools.opacity / 100.0).clamp(0.0, 1.0), on: true, source, points }
     }
 
     fn push_stroke(&mut self, s: Retouch) {
@@ -243,6 +251,23 @@ impl App {
         self.recipe.retouch.push(s);
         self.changed();
         invalidate(self.hwnd);
+    }
+
+    /// The heal stroke picked in the Heal group's list, if it still exists (undo may have taken it away).
+    pub(super) fn selected_stroke(&self) -> Option<usize> {
+        self.tools.selected_stroke.filter(|&i| i < self.recipe.retouch.len())
+    }
+
+    /// The picked stroke as a path and a brush radius in window pixels, for the highlight on the picture.
+    pub(super) fn selected_outline(&self) -> Option<(Vec<(f32, f32)>, f32)> {
+        let s = self.recipe.retouch.get(self.selected_stroke()?)?;
+        if self.recipe.keystone_or_fisheye_on() {
+            return None; // the mapping does not cover those, so the outline would sit on the wrong pixels
+        }
+        let k = self.screen_per_source();
+        let long = self.full.as_ref().map(|f| f.w.max(f.h) as f32)?;
+        let path: Vec<(f32, f32)> = s.points.iter().filter_map(|p| self.source_to_screen(p.0, p.1)).collect();
+        (!path.is_empty()).then(|| (path, (s.radius * long * k).max(3.0)))
     }
 
     // ------------------------------------------------------------------------------------------ overlay
@@ -332,5 +357,30 @@ pub fn draw_heal(r: &mut Renderer, o: &HealOverlay, d: f32) {
         let s = 7.0 * d;
         let _ = r.fill_rect([x - s, y - 1.0, x + s, y + 1.0], rgb(0x6AE0FF, 1.0));
         let _ = r.fill_rect([x - 1.0, y - s, x + 1.0, y + s], rgb(0x6AE0FF, 1.0));
+    }
+}
+
+/// The stroke picked in the list: its path and a ring of its radius, so it can be told from the others on the picture.
+pub fn draw_selected(r: &mut Renderer, sel: &(Vec<(f32, f32)>, f32), d: f32) {
+    let (pts, radius) = sel;
+    let radius = *radius;
+    let col = rgb(0xFFD23D, 0.95);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let steps = (len / 2.0).ceil().max(1.0) as i32;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let _ = r.fill_rect([x - d, y - d, x + d, y + d], col);
+        }
+    }
+    if let Some(&(cx, cy)) = pts.last() {
+        let n = ((radius * 2.0 * std::f32::consts::PI) / (3.0 * d)).clamp(16.0, 120.0) as i32;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (x, y) = (cx + radius * a.cos(), cy + radius * a.sin());
+            let _ = r.fill_rect([x - d, y - d, x + d, y + d], col);
+        }
     }
 }

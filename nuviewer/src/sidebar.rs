@@ -75,7 +75,7 @@ impl App {
 
     /// Is the bar on screen right now?
     pub fn sidebar_visible(&self) -> bool {
-        self.mode == Mode::Viewer && !self.editor.open && !self.folder.files.is_empty() && (self.sidebar.pinned || self.sidebar.hover)
+        self.mode == Mode::Viewer && !self.folder.files.is_empty() && (self.sidebar.pinned || self.sidebar.hover)
     }
 
     /// Should a click / wheel at (x, y) be left to the bar?
@@ -86,7 +86,7 @@ impl App {
     /// Pointer moved: open the bar at the left edge, close it when the pointer leaves, track the button under it.
     pub fn sidebar_hover(&mut self, x: i32, y: i32, left_down: bool) {
         let before = (self.sidebar.hover, self.sidebar.hot);
-        let usable = self.mode == Mode::Viewer && !self.editor.open && !self.folder.files.is_empty();
+        let usable = self.mode == Mode::Viewer && !self.folder.files.is_empty();
         if !usable {
             self.sidebar.hover = false;
             self.sidebar.hot = None;
@@ -159,7 +159,7 @@ impl App {
             Action::Slideshow => self.slide.on,
             Action::ToggleSequences => self.settings.sequences,
             Action::TogglePairs => self.settings.pair_group,
-            Action::Edit => self.editor.open,
+            Action::Edit => false, // it hands over to NuEditor and closes this window; nothing stays "on"
             Action::Layers => self.layers.open,
             Action::FilmStrip => self.strip.pinned,
             Action::ReadMode => self.read.on,

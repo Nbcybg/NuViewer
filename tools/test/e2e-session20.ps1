@@ -128,5 +128,6 @@ foreach ($m in @('1cf82e4d8f1a3790a1fd1639200ed16c.glb', 'e4dcdfb2b5bddb3a456f83
 Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
 Write-Host "passed $($script:pass), failed $($script:fail), skipped $($script:skip)"
-Get-Process nugallery -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process nugallery -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and $_.Path.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) } catch { $false } } | Stop-Process -Force
+Stop-Started
 exit $(if ($script:fail -gt 0) { 1 } else { 0 })

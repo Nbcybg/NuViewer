@@ -38,6 +38,7 @@ Check 'the title has the picture size (1024x436)' ($t -match '1024x436') $t
 Check 'the title has no error' ($t -notmatch '\[NV-' -and $t -notmatch 'unsupported') $t
 Check 'the screen shows a picture with many colours' ((Variety) -gt 60) "$(Variety)"
 Close-Viewer
+Stop-Started   # the viewer handed over nothing, but a leftover must not answer for the gallery
 
 Write-Host '--- the gallery ---'
 $gp = Start-Process $gal -ArgumentList @("`"$pics`"", '--windowed', '--new-window') -PassThru
@@ -47,6 +48,7 @@ $gp.Refresh()
 Check 'the gallery lists the bundles' ($gp.MainWindowTitle -match '1[23] items') $gp.MainWindowTitle
 Check 'the thumbnails are pictures' ((Variety) -gt 80) "$(Variety)"
 if (-not $gp.HasExited) { $gp.Kill() }
+Stop-Started
 
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 exit $(if ($script:fail -eq 0) { 0 } else { 1 })

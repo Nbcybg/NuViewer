@@ -232,9 +232,10 @@ impl App {
             }
             Action::Help => {
                 self.hud.show_help = !self.hud.show_help;
-                // Each time the page opens it starts at the top with an empty search.
+                // Each time the page opens it starts at the top, on the keys page, with an empty search.
                 self.hud.help_scroll = 0;
                 self.hud.help_search.clear();
+                self.hud.help_credits = false;
                 invalidate(self.hwnd);
             }
             Action::Rename => self.start_rename(),
@@ -266,8 +267,6 @@ impl App {
                     invalidate(self.hwnd); // leave the 360 view
                 } else if self.layers.open {
                     self.layers_close();
-                } else if self.editor.open {
-                    self.toggle_editor();
                 } else if self.hud.show_help || self.hud.show_info {
                     self.hud.show_help = false;
                     self.hud.show_info = false;

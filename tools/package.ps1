@@ -6,39 +6,158 @@
 #   tools\package.ps1                      (output in .\dist)
 #   tools\package.ps1 -OutDir D:\out       (somewhere else)
 # Honours CARGO_TARGET_DIR if you set it (or pass -TargetDir).
-# Code signing: if NUVIEWER_SIGN_PFX names a .pfx certificate (password in NUVIEWER_SIGN_PASSWORD, optional timestamp server in
-# NUVIEWER_SIGN_TIMESTAMP, default http://timestamp.digicert.com) every program and the installer are signed with signtool.exe.
-# Without it nothing is signed and the script says so: the SHA-256 sums are then the proof of what was built.
+# Code signing: set NUVIEWER_SIGN_PFX (a .pfx file, password in NUVIEWER_SIGN_PASSWORD) or NUVIEWER_SIGN_THUMBPRINT (the
+# thumbprint of a certificate in the Windows certificate store, where a USB token or a cloud service such as SimplySign
+# Desktop puts it) and every program and the installer are signed with signtool.exe (SHA-256, timestamped by
+# NUVIEWER_SIGN_TIMESTAMP, default http://timestamp.digicert.com) and verified again. signtool and the certificate are
+# checked before the build starts. Without either variable nothing is signed and the script says so: the SHA-256 sums are
+# then the proof of what was built.
 param(
     [string]$OutDir = (Join-Path $PSScriptRoot '..\dist'),
-    [string]$TargetDir = $env:CARGO_TARGET_DIR
+    [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    # For tests: a signtool to use instead of looking one up on PATH or in the Windows SDK.
+    [string]$SignTool = ''
 )
 $ErrorActionPreference = 'Stop'
+
+# --- Code signing (optional; see the top of this file). These functions come before the build because signtool and
+# the certificate are checked first: a wrong NUVIEWER_SIGN_* variable should stop the script in a second, not after
+# a long build. ---
+
+function Find-SignTool {
+    if ($SignTool) { return $SignTool }
+    $tool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+    if (-not $tool) {
+        $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $tool) { throw "code signing was asked for but signtool.exe was not found (install the Windows SDK, or put signtool.exe on PATH)" }
+    return $tool
+}
+
+# The 40 hex digits of a thumbprint. A copy from the certificate dialog brings spaces and an invisible
+# left-to-right mark, so everything that is not a hex digit is dropped.
+function Get-SignThumbprint([string]$Text) {
+    $hex = ($Text -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+    if ($hex -notmatch '^[0-9A-F]{40}$') {
+        throw "NUVIEWER_SIGN_THUMBPRINT is not a certificate thumbprint: 40 hex digits expected, '$Text' has $($hex.Length) hex digit(s). Copy it from the certificate's Details tab (certmgr.msc, field Thumbprint)."
+    }
+    return $hex
+}
+
+# The certificate a thumbprint names must be in one of the stores signtool reads, be for code signing and not be
+# expired. This is the check that catches "the token is not plugged in" or "SimplySign is not logged in" early.
+function Find-SignCertificate([string]$Thumbprint) {
+    # signtool /sha1 looks only in the user store; /sm is needed for one from the machine store, so remember which.
+    $script:signMachineStore = $false
+    $cert = Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue |
+        Where-Object { $_.Thumbprint -eq $Thumbprint } | Select-Object -First 1
+    if (-not $cert) {
+        $cert = Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $Thumbprint } | Select-Object -First 1
+        $script:signMachineStore = $cert -ne $null
+    }
+    if (-not $cert) {
+        throw "no certificate with thumbprint $Thumbprint in Cert:\CurrentUser\My or Cert:\LocalMachine\My. Plug in the token, or log in to the service that holds it (SimplySign Desktop for a Certum certificate), then try again."
+    }
+    $eku = $cert.Extensions | Where-Object { $_ -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] }
+    if (-not ($eku -and ($eku.EnhancedKeyUsages | Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' }))) {
+        throw "certificate $Thumbprint ('$($cert.Subject)') is not for code signing (it has no Code Signing key usage): use a code signing certificate."
+    }
+    if ($cert.NotAfter -lt (Get-Date)) {
+        throw "certificate $Thumbprint ('$($cert.Subject)') expired on $($cert.NotAfter.ToString('yyyy-MM-dd')): renew it."
+    }
+    return $cert
+}
+
+# Reads the two variables, stops when both are set or one is wrong, finds signtool and checks the certificate.
+# Returns $true when signing is on.
+function Initialize-Signing {
+    $script:signToolPath = $null
+    $script:signThumbprint = $null
+    $script:signPfx = $env:NUVIEWER_SIGN_PFX
+    $raw = $env:NUVIEWER_SIGN_THUMBPRINT
+    if ($script:signPfx -and $raw) {
+        throw "NUVIEWER_SIGN_PFX and NUVIEWER_SIGN_THUMBPRINT are both set: set one of them (a .pfx file, or a certificate from the Windows certificate store)"
+    }
+    if (-not $script:signPfx -and -not $raw) { return $false }
+    $script:signToolPath = Find-SignTool
+    if ($raw) {
+        $script:signThumbprint = Get-SignThumbprint $raw
+        [void](Find-SignCertificate $script:signThumbprint)
+    } elseif (-not (Test-Path -LiteralPath $script:signPfx)) {
+        throw "NUVIEWER_SIGN_PFX points to '$script:signPfx', which does not exist"
+    }
+    return $true
+}
+
+# Runs signtool with the arguments given; -Capture keeps its output (stdout and stderr) as text. The 'Continue' is
+# for the same reason as the cargo calls below: Windows PowerShell 5.1 turns a native program's stderr into a
+# terminating error under 'Stop'.
+function Invoke-SignTool([string[]]$Arguments, [switch]$Capture) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @()
+        if ($Capture) { $out = & $script:signToolPath @Arguments 2>&1 | ForEach-Object { "$_" } }
+        else { & $script:signToolPath @Arguments }
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+    } finally { $ErrorActionPreference = $old }
+}
+
+# signtool's error text can quote the command line, which holds the PFX password: never show it.
+function Hide-SignPassword([string]$Text) {
+    $password = $env:NUVIEWER_SIGN_PASSWORD
+    if ($password) { return $Text.Replace($password, '[redacted]') }
+    return $Text
+}
+
+# signtool verify /pa, plus the timestamp line that `verify /v` prints for a timestamped signature: without one the
+# signature stops being valid when the certificate expires. Only "The signature is timestamped: <date>" counts:
+# "File is not timestamped." also contains "timestamped", and "The signature is timestamped, however the timestamp
+# time is not valid." starts the same way but has a comma, not the colon.
+function Test-Signed([string]$File) {
+    $r = Invoke-SignTool -Arguments @('verify', '/pa', '/v', $File) -Capture
+    if ($r.ExitCode -ne 0) {
+        throw "verifying the signature of $File failed (exit code $($r.ExitCode)): $($r.Output -join ' ')"
+    }
+    if (-not ($r.Output -match '^The signature is timestamped: ')) {
+        throw "$File is signed but not timestamped: check NUVIEWER_SIGN_TIMESTAMP (default http://timestamp.digicert.com)"
+    }
+}
+
+# Signs and verifies every file (Authenticode, SHA-256, timestamped). The programs are signed before the installer is
+# built, so the copies inside it are signed too; the installer is signed again after it was copied to dist.
+function Sign-Files([string[]]$Files) {
+    if (-not $script:signToolPath) { return }
+    $ts = if ($env:NUVIEWER_SIGN_TIMESTAMP) { $env:NUVIEWER_SIGN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
+    foreach ($f in $Files) {
+        if ($script:signThumbprint) {
+            $sm = if ($script:signMachineStore) { @('/sm') } else { @() }
+            $r = Invoke-SignTool -Arguments (@('sign', '/sha1', $script:signThumbprint) + $sm + @('/fd', 'SHA256', '/tr', $ts, '/td', 'SHA256', $f)) -Capture
+        } else {
+            $r = Invoke-SignTool -Arguments @('sign', '/f', $script:signPfx, '/p', $env:NUVIEWER_SIGN_PASSWORD, '/fd', 'SHA256', '/tr', $ts, '/td', 'SHA256', $f) -Capture
+        }
+        if ($r.ExitCode -ne 0) { throw "signing $f failed (exit code $($r.ExitCode)): $(Hide-SignPassword ($r.Output -join ' '))" }
+        Test-Signed $f
+    }
+}
+
+# The signing tests dot-source this file with a stub signtool to call the functions above on their own: stop here then,
+# so nothing is built or signed for real. A normal run goes on.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
     if ($TargetDir) { $env:CARGO_TARGET_DIR = $TargetDir }
+    # Stops here, before the build, when the NUVIEWER_SIGN_* variables are wrong, signtool is missing or the certificate is not there.
+    $signing = Initialize-Signing
     # cargo prints progress on stderr, which Windows PowerShell 5.1 would turn into a terminating error under 'Stop'.
     $ErrorActionPreference = 'Continue'
     cargo build --release -p nuviewer -p nugallery -p nueditor -p nuimporter -p nuquick -p nunote 2>&1 | ForEach-Object { "$_" }
     $buildExit = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($buildExit -ne 0) { throw "cargo build failed (exit code $buildExit)" }
-
-    # Authenticode signing (optional, see the top of this file). Signed before the installer is built, so the copies it carries are signed too.
-    function Sign-Files([string[]]$Files) {
-        if (-not $env:NUVIEWER_SIGN_PFX) { return }
-        $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
-        if (-not $signtool) {
-            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-        }
-        if (-not $signtool) { throw "NUVIEWER_SIGN_PFX is set but signtool.exe was not found (install the Windows SDK)" }
-        $ts = if ($env:NUVIEWER_SIGN_TIMESTAMP) { $env:NUVIEWER_SIGN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
-        foreach ($f in $Files) {
-            & $signtool sign /f $env:NUVIEWER_SIGN_PFX /p $env:NUVIEWER_SIGN_PASSWORD /fd SHA256 /tr $ts /td SHA256 $f
-            if ($LASTEXITCODE -ne 0) { throw "signing $f failed (exit code $LASTEXITCODE)" }
-        }
-    }
 
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
     $exe = Join-Path $target 'release\nuviewer.exe'
@@ -101,6 +220,18 @@ try {
     # The format list and the page that says which formats need an add-on and where to get it.
     Copy-Item (Join-Path $root 'docs\addons.md') (Join-Path $stage 'docs')
     Copy-Item (Join-Path $root 'docs\formats.csv') (Join-Path $stage 'docs')
+    # The error code list the programs' messages point at (docs\error-codes.md).
+    Copy-Item (Join-Path $root 'docs\error-codes.md') (Join-Path $stage 'docs')
+    # The pages README.md links to that were not copied yet, so it works offline from the package (guide.md is the
+    # full manual); INSTALL.md is copied a second time into docs\ because README.md links to docs/INSTALL.md.
+    Copy-Item (Join-Path $root 'docs\guide.md') (Join-Path $stage 'docs')
+    Copy-Item (Join-Path $root 'docs\upscale.md') (Join-Path $stage 'docs')
+    Copy-Item (Join-Path $root 'docs\localization.md') (Join-Path $stage 'docs')
+    Copy-Item (Join-Path $root 'docs\privacy.md') (Join-Path $stage 'docs')
+    Copy-Item (Join-Path $root 'docs\INSTALL.md') (Join-Path $stage 'docs')
+    # The logo README.md shows, at the same relative path.
+    New-Item -ItemType Directory (Join-Path $stage 'assets\icons') | Out-Null
+    Copy-Item (Join-Path $root 'assets\icons\nuviewer-256.png') (Join-Path $stage 'assets\icons')
     Copy-Item (Join-Path $root 'docs\plugin-examples') (Join-Path $stage 'docs\plugin-examples') -Recurse
     Copy-Item (Join-Path $root 'docs\third-party') (Join-Path $stage 'docs\third-party') -Recurse
     # The AI upscaling engine and its models, when they are here (third_party\upscale is not part of the sources: docs\upscale.md).
@@ -119,7 +250,7 @@ try {
         Copy-Item $gphotoSource (Join-Path $stage 'gphoto2') -Recurse
         Copy-Item (Join-Path $root 'docs\third-party\gphoto2-NOTICE.txt') (Join-Path $stage 'gphoto2\NOTICE.txt')
     } else {
-        Write-Warning "third_party\gphoto2 is not there: this package has no bundled libgphoto2 (NuImporter capture falls back to EDSDK/WIA)."
+        Write-Warning "third_party\gphoto2 is not there: this package has no bundled libgphoto2 (NuImporter capture falls back to WIA)."
     }
     # Zadig, bundled for NuImporter's "Install WinUSB driver" button, when it is here.
     $zadigExe = Join-Path $root 'third_party\zadig\zadig.exe'
@@ -138,7 +269,7 @@ try {
     $setupOut = Join-Path $OutDir "NuViewer-$version-setup.exe"
     Copy-Item $setupExe $setupOut -Force
     Sign-Files @($setupOut)
-    if (-not $env:NUVIEWER_SIGN_PFX) { "NOT code-signed (no NUVIEWER_SIGN_PFX): Windows SmartScreen may say 'unknown publisher'. See docs\TRUST.md." }
+    if (-not $signing) { "NOT code-signed (no NUVIEWER_SIGN_PFX or NUVIEWER_SIGN_THUMBPRINT): Windows SmartScreen may say 'unknown publisher'. See docs\TRUST.md." }
     "{0}  ({1:N0} KB)  sha256 {2}" -f $setupOut, ((Get-Item $setupOut).Length / 1KB), (Get-FileHash $setupOut -Algorithm SHA256).Hash
 
     $zip = Join-Path $OutDir "$name.zip"
@@ -149,7 +280,7 @@ try {
     $zf = [System.IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $inside = $zf.Entries | ForEach-Object { $_.FullName -replace '/', '\' }
-        $needed = @('nuviewer.exe', 'nugallery.exe', 'nueditor.exe', 'nuimporter.exe', 'nuquick.exe', 'nunote.exe', 'portable.txt', 'LICENSE', 'lang\th.txt', 'lang\ja.txt')
+        $needed = @('nuviewer.exe', 'nugallery.exe', 'nueditor.exe', 'nuimporter.exe', 'nuquick.exe', 'nunote.exe', 'portable.txt', 'LICENSE', 'lang\th.txt', 'lang\ja.txt', 'docs\error-codes.md', 'docs\guide.md')
         if ($withEngine) { $needed += @('upscale\realesrgan-ncnn-vulkan.exe', 'upscale\vcomp140.dll', 'upscale\NOTICE.txt', 'upscale\models\realesrgan-x4plus-anime.bin', 'upscale\models\remacri-4x.bin', 'upscale\models\realesrgan-x4plus.bin', 'upscale\models\realesr-animevideov3-x4.bin') }
         foreach ($need in $needed) {
             if ($inside -notcontains $need) { throw "the portable zip is missing $need" }

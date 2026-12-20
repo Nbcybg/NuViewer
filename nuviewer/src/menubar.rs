@@ -3,7 +3,7 @@
 //! `mouse.rs`, so every item runs the same action as its key.
 
 use super::*;
-use nv_win::{menu, menubar::{MenuBar, Nav}, text};
+use nv_win::{menu, menubar::{MenuBar, Nav, Outcome, Press}, text};
 
 pub const LABELS: [&str; 6] = ["&File", "&Edit", "&View", "&Go", "&Tools", "&Help"];
 
@@ -33,10 +33,8 @@ impl App {
 
     /// A left press: on a label it opens that menu; anywhere else it just lets go of a keyboard-opened bar. True if the press was the bar's.
     pub fn menubar_press(&mut self, x: i32, y: i32) -> bool {
-        let bar_h = self.menubar.height(self.gallery.dpi);
-        if self.menubar.visible() && (y as f32) < bar_h {
-            if let Some(n) = self.menubar.nav_hit(x as f32, y as f32, self.gallery.dpi) {
-                self.menubar.close();
+        match self.menubar.press(x, y, self.gallery.dpi) {
+            Press::Nav(n) => {
                 match n {
                     // "<": back to where we came from, or into the gallery.
                     Nav::Back => self.perform(nv_core::keys::Action::Gallery),
@@ -46,22 +44,22 @@ impl App {
                         self.perform(nv_core::keys::Action::Quit);
                     }
                 }
-                return true;
+                true
             }
-            match self.menubar.hit(x as f32, y as f32) {
-                Some(i) => self.open_menubar_menu(i),
-                None => {
-                    self.menubar.close();
-                    invalidate(self.hwnd);
-                }
+            Press::Title(i) => {
+                self.open_menubar_menu(i);
+                true
             }
-            return true;
+            Press::Strip => {
+                invalidate(self.hwnd);
+                true
+            }
+            Press::LetGo => {
+                invalidate(self.hwnd);
+                false
+            }
+            Press::Off => false,
         }
-        if self.menubar.keyboard() {
-            self.menubar.close();
-            invalidate(self.hwnd);
-        }
-        false
     }
 
     /// A key: Alt+letter opens a menu; while the bar has the keyboard its arrows / Enter / Esc are its own. True if used.
@@ -84,15 +82,24 @@ impl App {
         false
     }
 
-    pub fn open_menubar_menu(&mut self, i: usize) {
-        let entries = self.menu_entries(i);
+    pub fn open_menubar_menu(&mut self, mut i: usize) {
         nv_win::set_cursor_hidden(false);
-        invalidate(self.hwnd);
-        let picked = self.menubar.run(self.hwnd, i, &entries);
-        invalidate(self.hwnd);
-        if let Some(id) = picked {
-            self.menu_pick(id);
+        loop {
+            let entries = self.menu_entries(i);
+            self.menubar.mark_open(i);
+            // An invalidate is not served while this handler is busy: draw the frame with the open title now.
+            self.draw();
+            match self.menubar.run(self.hwnd, i, &entries) {
+                // The pointer moved onto another title: show that menu at once.
+                Outcome::Switch(j) => i = j,
+                Outcome::Picked(id) => {
+                    self.menu_pick(id);
+                    break;
+                }
+                Outcome::Closed => break,
+            }
         }
+        invalidate(self.hwnd);
     }
 
     /// Draw the bar if it is showing. Called last among the overlays (above the info bar, below the toast).

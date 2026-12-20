@@ -86,8 +86,52 @@
 
 <main class="wrap releases">
 
+  <article class="rel" id="v0-10-0-alpha2">
+    <div class="rel-meta"><div class="ver">0.10.0-alpha2</div><div class="date">21 Dec 2026</div><span class="tag">Latest</span></div>
+    <div class="rel-body">
+      <p class="intro">Search beyond the folder, less memory, a tidier NuEditor and many fixes from hands-on testing. Still an alpha.</p>
+      <h3>Added</h3>
+      <ul>
+        <li><b>NuGallery searches subfolders or every drive</b>, has an <b>Advanced search</b> (<code>Ctrl+Shift+F</code>) and more details columns (dimensions, length, fps, codec, tags, rating)</li>
+        <li><b>A memory use choice</b> in Settings: Low, Balanced (default), Fast or your own size; a minimised viewer gives its memory back</li>
+        <li><b>NuEditor:</b> Position X / Y after Pitch and Yaw, a centre for Fisheye, and a heal list where every stroke can be switched off, deleted, feathered and faded</li>
+        <li><b>A privacy policy</b> and a Microsoft Store package in preparation</li>
+      </ul>
+      <h3>Fixed and changed</h3>
+      <ul>
+        <li>The pictures come back by themselves after a graphics driver restart, in the viewer, the gallery, the editor and the importer</li>
+        <li>Settings no longer draws pages on top of each other; the menu bar follows the pointer; the film strip's scroll bar works</li>
+        <li><b>NuImporter no longer uses Canon's EDSDK</b>, which locks the camera to EOS Utility: Canon cameras use libgphoto2 with the WinUSB driver like other brands</li>
+      </ul>
+      <p>The full list is in <a href="https://github.com/Nbcybg/NuViewer/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
+    </div>
+  </article>
+
+  <article class="rel" id="v0-10-0-alpha1">
+    <div class="rel-meta"><div class="ver">0.10.0-alpha1</div><div class="date">17 Dec 2026</div></div>
+    <div class="rel-body">
+      <p class="intro">A big feature round: more conversion, collections, video tools and a new NuImporter window, plus the fixes the 2026-12-18 review asked for. This is an alpha: the list of things not verified is on the download page.</p>
+      <h3>Added</h3>
+      <ul>
+        <li><b>NuGallery batch convert grew up</b>: AVIF, JPEG XL and lossy WebP through your own ffmpeg, transparency kept or flattened on purpose, downscaling, a run log, an after-batch power action, and a skip option for pictures that were already converted</li>
+        <li><b>NuGallery converts video</b> with automatic, compatible or quality plans, a file-size target and frame-rate changes, explained step by step in the dialog and the log</li>
+        <li><b>Collections (Picks)</b> gather pictures from several folders without moving them; CSV import and export included</li>
+        <li><b>NuImporter got a hand-drawn window</b> and reads the Windows clipboard history in RAM; it records video from a cable camera too</li>
+        <li><b>NuEditor Auto, Colour checker and Fisheye</b> correction; <b>NuGallery finds duplicates</b> and cleans them up as one undo step, and makes contact sheets</li>
+        <li><b>Trim a video or sound</b> and <b>save a GIF</b> from the viewer; <b>slideshows</b> in NuGallery</li>
+        <li><b>Six mock-up languages are complete now</b> (German, Spanish, French, Portuguese, Chinese, Japanese), alongside the finished Thai</li>
+      </ul>
+      <h3>Fixed</h3>
+      <ul>
+        <li><b>NuImporter video recordings came out empty</b>: the sink writer never began, so every frame write failed and the MP4 stayed at 0 bytes</li>
+        <li><b>The shared edit journal is rewritten under a lock and atomically</b>, so a line another program appends at the same moment is never lost</li>
+        <li><b>Copy picture copies the edited pixels</b>, not the version before the edits; <b>Undo edit</b> in the gallery takes a burn-in back</li>
+      </ul>
+    </div>
+  </article>
+
   <article class="rel" id="v0-9-0-alpha1">
-    <div class="rel-meta"><div class="ver">0.9.0-alpha1</div><div class="date">5 Dec 2026</div><span class="tag">Latest</span></div>
+    <div class="rel-meta"><div class="ver">0.9.0-alpha1</div><div class="date">5 Dec 2026</div></div>
     <div class="rel-body">
       <p class="intro">The alpha gate: the data-loss and shutdown fixes from the bug hunt, the seven interface fixes, and a fresh package. This is an alpha: the list of things not verified is on the download page.</p>
       <h3>Fixed</h3>

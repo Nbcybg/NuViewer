@@ -73,6 +73,18 @@ fn main() {
             extras.push((f.to_string(), b));
         }
     }
+    // The error-code list the programs' error cards point at (docs\error-codes.md next to the exe, as the portable zip has it).
+    let error_codes = root.join("docs/error-codes.md");
+    println!("cargo:rerun-if-changed={}", error_codes.display());
+    if let Ok(b) = std::fs::read(&error_codes) {
+        extras.push(("docs/error-codes.md".to_string(), b));
+    }
+    // The full manual README.md points at (docs\guide.md), installed and removed like error-codes.md.
+    let guide = root.join("docs/guide.md");
+    println!("cargo:rerun-if-changed={}", guide.display());
+    if let Ok(b) = std::fs::read(&guide) {
+        extras.push(("docs/guide.md".to_string(), b));
+    }
     // The AI upscaling engine and its models, when they are in third_party/upscale (they are not part of the sources: see
     // docs/upscale.md), with the notice of whose they are.
     let upscale = root.join("third_party/upscale");

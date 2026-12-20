@@ -1,0 +1,335 @@
+# Agent B (NuViewer: QA #2, #6, #7, #8) - new phrases, EN / TH.
+# Format: EN: <the English phrase exactly as it is in the code> / TH: <the Thai>
+# Z merges these into crates\nv-text\lang\en.txt and th.txt.
+# Help page (hud.rs): title, search, footer
+EN: Credits and licences
+TH: เครดิตและสัญญาอนุญาต
+EN: Type to search the keys (Backspace deletes, Esc closes)
+TH: พิมพ์เพื่อค้นหาปุ่ม (Backspace ลบ, Esc ปิด)
+EN: Nothing matches what was typed.
+TH: ไม่มีรายการที่ตรงกับข้อความที่พิมพ์
+EN: Tab: credits and licences  ·  Esc: close
+TH: Tab: เครดิตและสัญญาอนุญาต  ·  Esc: ปิด
+EN: Tab: back to the keys  ·  Esc: close
+TH: Tab: กลับไปหน้าปุ่ม  ·  Esc: ปิด
+# Help page: categories
+EN: Moving and zooming
+TH: การเลื่อนดูและซูม
+EN: View and compare
+TH: มุมมองและการเทียบภาพ
+EN: Menus and window
+TH: เมนูและหน้าต่าง
+EN: Editing
+TH: การแก้ไข
+EN: Gallery and order
+TH: แกลเลอรีและการเรียงลำดับ
+EN: Rating and labels
+TH: ดาวและป้ายสี
+EN: Video and sound
+TH: วิดีโอและเสียง
+EN: Read mode (books)
+TH: โหมดอ่าน (หนังสือ)
+EN: Files
+TH: ไฟล์
+EN: Plug-ins, settings and help
+TH: ปลั๊กอิน การตั้งค่า และ help
+# Help page: moving and zooming
+EN: ← → Space Backspace PgUp PgDn Home End
+TH: ← → Space Backspace PgUp PgDn Home End
+EN: previous / next / first / last
+TH: ก่อนหน้า / ถัดไป / แรก / สุดท้าย
+EN: Ctrl+←  Ctrl+→
+TH: Ctrl+←  Ctrl+→
+EN: previous / next file (a document with pages: the keys and the wheel stay inside it, only Ctrl+← Ctrl+→ leave it)
+TH: ไฟล์ก่อนหน้า / ถัดไป (เอกสารหลายหน้า: ปุ่มและล้อจะอยู่ภายในไฟล์นั้น มีแค่ Ctrl+← Ctrl+→ ที่ออกไป)
+EN: Mouse wheel
+TH: ล้อเมาส์
+EN: previous / next (pages first)
+TH: ก่อนหน้า / ถัดไป (หน้าเอกสารก่อน)
+EN: Shift+wheel
+TH: Shift+ล้อ
+EN: previous / next file
+TH: ไฟล์ก่อนหน้า / ถัดไป
+EN: Left button held
+TH: กดปุ่มซ้ายค้าง
+EN: zoom 100% (200% if small); drag to pan
+TH: ซูม 100% (200% ถ้าภาพเล็ก); ลากเพื่อเลื่อนภาพ
+EN: Ctrl+drag
+TH: Ctrl+ลาก
+EN: zoom into an area
+TH: ซูมเข้าเฉพาะบริเวณที่เลือก
+EN: Ctrl+wheel
+TH: Ctrl+ล้อ
+EN: Click while zoomed
+TH: คลิกขณะซูมอยู่
+EN: back to the base view
+TH: กลับไปมุมมองพื้นฐาน
+EN: F or A
+TH: F หรือ A
+EN: fit ⇄ 100% (one toggle; fit also enlarges small pictures unless Settings says not)
+TH: พอดีจอ ⇄ 100% (ปุ่มเดียวสลับ; พอดีจอจะขยายภาพเล็กด้วย เว้นแต่ปิดในการตั้งค่า)
+EN: 1 2 3 4 5
+TH: 1 2 3 4 5
+EN: that many times fit or 100%
+TH: ขยายเป็นเท่าตัวนั้นของพอดีจอหรือ 100%
+EN: ` or Ctrl+0
+TH: ` หรือ Ctrl+0
+EN: Ctrl+ / Ctrl−
+TH: Ctrl+ / Ctrl−
+EN: zoom in / out
+TH: ซูมเข้า / ออก
+# Help page: view and compare
+EN: Ctrl+Shift+L
+TH: Ctrl+Shift+L
+EN: view lock: keeps the zoom, pan and base view when you change picture (the info bar says "view locked" while it is on)
+TH: ล็อกมุมมอง: ซูม การเลื่อน และมุมมองพื้นฐานคงอยู่เมื่อเปลี่ยนภาพ (แถบข้อมูลจะแสดง "view locked" ขณะเปิดอยู่)
+EN: Ctrl+Shift+P
+TH: Ctrl+Shift+P
+EN: compare: pin the picture as the reference (again: unpin)
+TH: เทียบภาพ: ปักภาพนี้เป็นภาพอ้างอิง (กดอีกครั้ง: ยกเลิก)
+EN: Ctrl+Shift+M
+TH: Ctrl+Shift+M
+EN: compare: split / blink / onion skin
+TH: เทียบภาพ: ครึ่งจอ / กะพริบ / ซ้อนแบบ onion
+EN: Ctrl+Shift+← / →
+TH: Ctrl+Shift+← / →
+EN: compare: less / more split or opacity
+TH: เทียบภาพ: ลด / เพิ่มการแบ่งหรือความทึบ
+EN: Drag the divider, wheel over it
+TH: ลากเส้นแบ่ง, หมุนล้อเหนือเส้น
+EN: compare: split position or onion opacity (the reference stays pinned while next / previous change the picture)
+TH: เทียบภาพ: ตำแหน่งแบ่งหรือความทึบ onion (ภาพอ้างอิงยังปักอยู่ขณะเปลี่ยนภาพ)
+EN: F11 / Alt+Enter
+TH: F11 / Alt+Enter
+EN: I
+TH: I
+EN: dim the screen (how much: Settings > Screen & play)
+TH: ลดความสว่างจอ (เท่าไร: ตั้งค่า > จอและการเล่น)
+EN: 360 view of a picture twice as wide as high (drag looks, wheel zooms)
+TH: มุมมอง 360 ของภาพที่กว้างเป็นสองเท่าของสูง (ลากเพื่อมอง, หมุนล้อเพื่อซูม)
+EN: Double click
+TH: ดับเบิลคลิก
+# Help page: menus and window
+EN: Alt or F10 (or the pointer on the top edge)
+TH: Alt หรือ F10 (หรือชี้ที่ขอบบน)
+EN: menu bar
+TH: แถบเมนู
+EN: Alt+F, Alt+E ...
+TH: Alt+F, Alt+E ...
+EN: open a menu
+TH: เปิดเมนู
+EN: Right click
+TH: คลิกขวา
+EN: menu (Open with…, Settings…)
+TH: เมนู (เปิดด้วย…, ตั้งค่า…)
+EN: Middle click
+TH: คลิกกลาง
+EN: Top edge
+TH: ขอบบน
+EN: info bar
+TH: แถบข้อมูล
+EN: close this / stop slideshow / back / quit
+TH: ปิดหน้านี้ / หยุดสไลด์โชว์ / ย้อนกลับ / ออก
+# Help page: editing
+EN: [  ]
+TH: [  ]
+EN: rotate −45° / +45°
+TH: หมุน −45° / +45°
+EN: Shift+[  Shift+]
+TH: Shift+[  Shift+]
+EN: rotate 90°
+TH: หมุน 90°
+EN: take it back (also undoes a delete, move or rename)
+TH: ย้อนกลับ (ยกเลิกการลบ ย้าย หรือเปลี่ยนชื่อด้วย)
+EN: V
+TH: V
+EN: viewer controls (they also open when the pointer touches the left edge)
+TH: แผงควบคุม viewer (เปิดเมื่อ pointer แตะขอบซ้ายด้วย)
+EN: E
+TH: E
+# Help page: 3D models
+EN: 3D: drag
+TH: 3D: ลาก
+EN: turns
+TH: หมุนโมเดล
+EN: Shift+drag
+TH: Shift+ลาก
+EN: moves
+TH: เลื่อนโมเดล
+EN: Wheel
+TH: ล้อ
+EN: zooms
+TH: ซูม
+EN: F
+TH: F
+EN: resets
+TH: รีเซ็ต
+EN: T / N / W
+TH: T / N / W
+EN: texture / normal map / wireframe
+TH: เท็กซ์เจอร์ / normal map / โครงลวด
+EN: Shift+S / Shift+T
+TH: Shift+S / Shift+T
+EN: shadow / shading
+TH: เงา / การลงแสง
+EN: O
+TH: O
+EN: ortho
+TH: มุมมอง ortho
+EN: X Y Z
+TH: X Y Z
+EN: turn the model 90° about that axis (Shift = back)
+TH: หมุนโมเดล 90° รอบแกนนั้น (Shift = ย้อนกลับ)
+EN: U
+TH: U
+EN: the other axis is up
+TH: สลับแกนที่ตั้งขึ้น
+EN: Settings > 3D
+TH: ตั้งค่า > 3D
+EN: all the model options
+TH: ตัวเลือกโมเดลทั้งหมด
+# Help page: gallery and order
+EN: G  Tab  Enter
+TH: G  Tab  Enter
+EN: Arrows, wheel, Ctrl+wheel
+TH: ลูกศร, ล้อ, Ctrl+ล้อ
+EN: gallery: select, scroll, set the size
+TH: แกลเลอรี: เลือก, เลื่อน, ตั้งขนาด
+EN: Q
+TH: Q
+EN: fold numbered pictures into image sequences (gallery)
+TH: พับภาพที่มีเลขต่อกันเป็นชุดภาพ (แกลเลอรี)
+EN: J
+TH: J
+EN: sort by name / date / size / type
+TH: เรียงตามชื่อ / วันที่ / ขนาด / ชนิด
+EN: ascending / descending
+TH: จากน้อยไปมาก / มากไปน้อย
+EN: R
+TH: R
+EN: shuffle (random order, R again restores the sort)
+TH: สุ่มลำดับ (กด R อีกครั้งกลับไปใช้การเรียงเดิม)
+EN: Pointer at the right edge (or L)
+TH: ชี้ที่ขอบขวา (หรือ L)
+EN: Click a thumbnail
+TH: คลิกที่ภาพย่อ
+EN: jump to it
+TH: กระโดดไปภาพนั้น
+EN: Wheel over the strip
+TH: ล้อเหนือแถบภาพ
+EN: scrolls it
+TH: เลื่อนแถบภาพ
+EN: Its header
+TH: หัวแถบภาพ
+EN: sorts and shuffles
+TH: เรียงและสุ่ม
+EN: P
+TH: P
+EN: C
+TH: C
+EN: pin the controls
+TH: ปักแผงควบคุมไว้
+EN: D
+TH: D
+EN: Shift+Q
+TH: Shift+Q
+EN: RAW + JPG of one shot as one picture / two separate pictures (Settings > Viewer; the JPG stands for both, delete / move / copy / rename act on both)
+TH: RAW + JPG ของช็อตเดียวเป็นภาพเดียว / สองภาพแยก (ตั้งค่า > viewer; JPG แทนทั้งคู่ ลบ / ย้าย / คัดลอก / เปลี่ยนชื่อมีผลกับทั้งคู่)
+# Help page: rating and labels
+EN: Shift+1 … Shift+5
+TH: Shift+1 … Shift+5
+EN: stars (Shift+0 none, the same key again clears)
+TH: ดาว (Shift+0 = ไม่มีดาว, กดปุ่มเดิมอีกครั้งเพื่อล้าง)
+EN: Ctrl+Shift+X
+TH: Ctrl+Shift+X
+EN: reject
+TH: ปฏิเสธ
+EN: Shift+6 … Shift+9, Shift+`
+TH: Shift+6 … Shift+9, Shift+`
+EN: colour label red / yellow / green / blue / purple
+TH: ป้ายสี แดง / เหลือง / เขียว / น้ำเงิน / ม่วง
+EN: Ctrl+Shift+`
+TH: Ctrl+Shift+`
+EN: Saved in the .xmp sidecar
+TH: บันทึกในไฟล์ .xmp ข้างภาพ
+EN: Bridge / Lightroom / darktable / XnView read it; the picture is never touched (the top bar shows it, the gallery can show only some: View > Show rating)
+TH: Bridge / Lightroom / darktable / XnView อ่านได้; ตัวภาพไม่ถูกแตะ (แถบบนแสดงให้เห็น, แกลเลอรีอาจแสดงแค่บางส่วน: มุมมอง > แสดงดาว)
+# Help page: video and sound
+EN: Space or P
+TH: Space หรือ P
+EN: seek 5 s
+TH: เลื่อน 5 วินาที
+EN: + / −
+TH: + / −
+EN: faster / slower
+TH: เร็วขึ้น / ช้าลง
+EN: The bar
+TH: แถบเล่น
+EN: 1× 2× 4× 0.5× speed, loop (Shift+L), ping-pong (Shift+K: animations and sequences go forward, then backward), sound (Shift+M), volume; point at the track for a picture
+TH: ความเร็ว 1× 2× 4× 0.5×, วนซ้ำ (Shift+L), ping-pong (Shift+K: แอนิเมชันและชุดภาพไปข้างหน้าแล้วย้อนกลับ), เสียง (Shift+M), ระดับเสียง; ชี้ที่แถบเพื่อดูภาพตัวอย่าง
+EN: ,  .
+TH: ,  .
+EN: one frame back / forward (video, GIF)
+TH: ถอย / ไปทีละเฟรม (วิดีโอ, GIF)
+EN: save this frame as a picture (Settings > Video snapshot: format, folder, HDR / Rec.709 colours)
+TH: บันทึกเฟรมนี้เป็นภาพ (ตั้งค่า > สแนปช็อตวิดีโอ: รูปแบบ, โฟลเดอร์, สี HDR / Rec.709)
+EN: RAW files: the camera's own look (its embedded JPEG: picture style, tone, colour as the camera made them) ⇄ the sensor data without camera processing
+TH: ไฟล์ RAW: สีแบบที่กล้องให้ (JPEG ที่ฝังมา: สไตล์ภาพ โทน สี ตามที่กล้องสร้าง) ⇄ ข้อมูลเซนเซอร์ดิบไม่ผ่านการปรับของกล้อง
+# Help page: read mode
+EN: B
+TH: B
+EN: two pages side by side, no gap
+TH: สองหน้าคู่กัน ไม่มีช่องว่าง
+EN: pairs start at this page
+TH: คู่เริ่มที่หน้านี้
+EN: Western (left to right) / Japanese (right to left)
+TH: แบบตะวันตก (ซ้ายไปขวา) / แบบญี่ปุ่น (ขวาไปซ้าย)
+# Help page: files
+EN: F2
+TH: F2
+EN: Recycle Bin (asks first: Settings > Viewer)
+TH: ถังขยะ (ถามก่อน: ตั้งค่า > viewer)
+EN: Shift+Del
+TH: Shift+Del
+EN: F5
+TH: F5
+EN: F6 / M
+TH: F6 / M
+EN: copy picture + file
+TH: คัดลอกภาพ + ไฟล์
+EN: copy path
+TH: คัดลอกพาธ
+EN: Ctrl+Alt+P / Ctrl+Alt+J
+TH: Ctrl+Alt+P / Ctrl+Alt+J
+EN: convert this picture to PNG / JPEG next to it, no questions (also in the right-click menu and Explorer's)
+TH: แปลงภาพนี้เป็น PNG / JPEG ข้างไฟล์เดิม ไม่ถาม (มีในเมนูคลิกขวาและใน Explorer ด้วย)
+# Help page: plug-ins, settings and help
+EN: Right-click > Plug-ins
+TH: คลิกขวา > ปลั๊กอิน
+EN: commands and formats added by plug-in folders in %APPDATA%\NuViewer\plugins (docs/plugins.md)
+TH: คำสั่งและรูปแบบที่เพิ่มโดยโฟลเดอร์ปลั๊กอินใน %APPDATA%\NuViewer\plugins (docs/plugins.md)
+EN: Ctrl+,  /  F9
+TH: Ctrl+,  /  F9
+EN: S
+TH: S
+EN: F1 / H
+TH: F1 / H
+EN: this help
+TH: help นี้
+# Empty state (hud.rs) and titles
+EN: no images
+TH: ไม่มีภาพ
+EN: No pictures here
+TH: ยังไม่มีภาพ
+EN: Drag pictures onto this window, or press Ctrl+O to open one
+TH: ลากภาพมาวางที่หน้าต่างนี้ หรือกด Ctrl+O เพื่อเปิด
+EN: G opens NuGallery
+TH: G เปิด NuGallery
+# Error card (loading.rs)
+EN: Next / Previous carry on  ·  I  info
+TH: ถัดไป / ก่อนหน้าใช้ต่อได้  ·  I ข้อมูล
+EN: error codes: docs\error-codes.md in the program folder
+TH: รหัสข้อผิดพลาด: docs\error-codes.md ในโฟลเดอร์โปรแกรม
+# Editor hand-off (editor_ui.rs)
+EN: NuEditor (nueditor.exe) was not found next to this program
+TH: ไม่พบ NuEditor (nueditor.exe) ข้างโปรแกรมนี้

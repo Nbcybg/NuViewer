@@ -634,238 +634,15 @@ pub fn wia_take_picture_script(out: &Path) -> String {
     )
 }
 
-/// A PowerShell script that shoots with the first Canon EOS camera through the Canon EDSDK
-/// (the runtime Canon ships with EOS Utility / DPP) and downloads the new picture(s) into
-/// `out_dir`, printing one `FILE|<path>|<bytes>` line per downloaded file (exit 0 = captured,
-/// 2 = no EDSDK library, 3 = no Canon camera, 4 = nothing captured). `dll_candidates` are the
-/// EDSDK.dll paths to try in order (the script picks the first that exists for its own bitness).
-///
-/// WIA cannot do this on Canon bodies (their driver answers the capture command with
-/// E_NOTIMPL and refuses transfers), so this is the remote-shooting path for Canon; the caller
-/// falls back to the WIA scripts when it produces nothing. The script must run in a process
-/// whose bitness matches the DLL (the caller picks 32-bit PowerShell when only the 32-bit
-/// EOS Utility runtime is installed) and pumps Windows messages on its STA main thread, which
-/// EDSDK event delivery on Windows requires. The flow follows the open-source tether apps
 /// Where a captured picture is saved: downloaded to this PC, kept on the camera's card, or both.
-/// The EDSDK values are `EdsSaveTo` (Camera 1, Host 2, Both = Camera|Host); libgphoto2 has no
-/// both-switch of its own, so there "both" is download-plus-keep (see `gphoto2_capture_args`).
+/// libgphoto2 has no both-switch of its own, so "both" is download-plus-keep (see
+/// `gphoto2_capture_args`); "card" captures without downloading.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptureSaveTo {
     Host,
     Card,
     Both,
 }
-
-impl CaptureSaveTo {
-    /// The `EdsSaveTo` value for the EDSDK script.
-    pub fn eds_value(self) -> u32 {
-        match self {
-            CaptureSaveTo::Card => 1,
-            CaptureSaveTo::Host => 2,
-            CaptureSaveTo::Both => 3,
-        }
-    }
-}
-
-/// (digiCamControl, edsdk-python): open session, SaveTo per `save_to`, EdsSetCapacity (without it the
-/// camera answers CARD_NG), capture, download each transfer-requested item through a file
-/// stream sized from its directory info, with an enumeration fallback for card-saved shots
-/// (skipped for card-only captures, which are reported with a `CARDONLY|1` line instead).
-pub fn eds_take_picture_script(out_dir: &Path, dll_candidates: &[PathBuf], cam_index: usize, save_to: CaptureSaveTo) -> String {
-    let cands: Vec<String> = dll_candidates
-        .iter()
-        .map(|p| format!("'{}'", p.display().to_string().replace('\'', "''")))
-        .collect();
-    EDS_TAKE_PICTURE_SCRIPT
-        .replace("__OUTDIR__", &out_dir.display().to_string().replace('\'', "''"))
-        .replace("__CANDS__", &cands.join(", "))
-        .replace("__CAMIDX__", &cam_index.to_string())
-        .replace("__SAVE_TO__", &save_to.eds_value().to_string())
-        .replace("__ENUM_DL__", if save_to == CaptureSaveTo::Card { "0" } else { "1" })
-}
-
-const EDS_TAKE_PICTURE_SCRIPT: &str = r##"$ErrorActionPreference='Continue'
-$outDir = '__OUTDIR__'
-New-Item -ItemType Directory -Force $outDir | Out-Null
-$cands = @(__CANDS__)
-$dll = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $dll) { Write-Output 'NO-EDSDK-DLL'; exit 2 }
-$code = @'
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Runtime.InteropServices;
-public static class CanonEds {
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsInitializeSDK();
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsTerminateSDK();
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsGetCameraList(out IntPtr outRef);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsGetChildCount(IntPtr inRef, out uint outCount);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsGetChildAtIndex(IntPtr inRef, int inIndex, out IntPtr outRef);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsOpenSession(IntPtr inRef);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsCloseSession(IntPtr inRef);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsRelease(IntPtr inRef);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsSetPropertyData(IntPtr inRef, uint inPropID, int inParam, int inSize, IntPtr inData);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsSendCommand(IntPtr inRef, uint inCommand, int inParam);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsGetDirectoryItemInfo(IntPtr inRef, byte[] outInfo);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsCreateFileStream([MarshalAs(UnmanagedType.LPStr)] string inFileName, uint inDisposition, uint inAccess, out IntPtr outStream);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsDownload(IntPtr inRef, uint inReadSize, IntPtr inStream);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsDownloadComplete(IntPtr inRef);
-  [StructLayout(LayoutKind.Sequential, Pack=8)] public struct EdsCapacity { public int NumberOfFreeClusters; public uint BytesPerSector; public int Reset; }
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsSetCapacity(IntPtr inRef, EdsCapacity inCapacity);
-  public delegate uint Handler(uint inEvent, IntPtr inRef, IntPtr inContext);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsSetObjectEventHandler(IntPtr inRef, uint inEvent, Handler inHandler, IntPtr inContext);
-  [DllImport("__DLLPATH__", CallingConvention=CallingConvention.StdCall)] public static extern uint EdsSetCameraStateEventHandler(IntPtr inRef, uint inEvent, Handler inHandler, IntPtr inContext);
-  public static readonly List<string> Downloaded = new List<string>();
-  public static readonly List<string> Log = new List<string>();
-  public static string OutDir = "";
-  private static readonly object _lock = new object();
-  public static Handler ObjHandler = OnObject;
-  public static Handler StateHandler = OnState;
-  private static string AnsiZ(byte[] b, int off) { int end = off; while (end < b.Length && b[end] != 0) end++; return System.Text.Encoding.ASCII.GetString(b, off, end - off); }
-  public static uint TryDownload(IntPtr item, string path) {
-    byte[] info = new byte[512];
-    uint ei = EdsGetDirectoryItemInfo(item, info);
-    uint size = ei == 0 ? BitConverter.ToUInt32(info, 0) : 0;
-    IntPtr stream = IntPtr.Zero;
-    uint e = EdsCreateFileStream(path, 1, 2, out stream); // CreateAlways, ReadWrite
-    if (e != 0) return e;
-    uint last = EdsDownload(item, size, stream);
-    EdsDownloadComplete(item);
-    EdsRelease(stream);
-    return last;
-  }
-  public static uint OnObject(uint ev, IntPtr r, IntPtr ctx) {
-    try {
-      lock (_lock) Log.Add("OBJ 0x" + ev.ToString("X"));
-      if (ev == 0x208 && r != IntPtr.Zero) {
-        byte[] info = new byte[512];
-        uint e1 = EdsGetDirectoryItemInfo(r, info);
-        string fn = AnsiZ(info, 16);
-        if (fn.Length == 0) fn = "eds-download.bin";
-        string path = Path.Combine(OutDir, fn);
-        string orig = path; int n = 1;
-        while (File.Exists(path)) { path = orig + "." + n; n++; }
-        uint e2 = TryDownload(r, path);
-        lock (_lock) { if (e2 == 0) Downloaded.Add(path); }
-        EdsRelease(r);
-      }
-    } catch (Exception) { }
-    return 0;
-  }
-  public static uint OnState(uint ev, IntPtr r, IntPtr ctx) { lock (_lock) Log.Add("STATE 0x" + ev.ToString("X")); return 0; }
-}
-'@
-$code = $code.Replace('__DLLPATH__', $dll.Replace('\', '\\'))
-Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition $code
-[CanonEds]::OutDir = $outDir
-$script:inited = $false; $script:opened = $false
-$script:cam = [IntPtr]::Zero; $script:list = [IntPtr]::Zero; $script:allRefs = @()
-function Cleanup {
-    if ($script:opened) { [void][CanonEds]::EdsCloseSession($script:cam); $script:opened = $false }
-    foreach ($r in $script:allRefs) { [void][CanonEds]::EdsRelease($r) }
-    $script:allRefs = @()
-    if ($script:cam -ne [IntPtr]::Zero) { [void][CanonEds]::EdsRelease($script:cam) }
-    if ($script:list -ne [IntPtr]::Zero) { [void][CanonEds]::EdsRelease($script:list) }
-    if ($script:inited) { [void][CanonEds]::EdsTerminateSDK(); $script:inited = $false }
-}
-function NoteErr($step, $e) { if ($e -ne 0) { Write-Output ("ERR|$step|0x{0:X8}" -f $e) } }
-function Walk($refObj, $depth, $acc) {
-    $c = 0; $e = [CanonEds]::EdsGetChildCount($refObj, [ref]$c)
-    if ($e -ne 0) { $script:walkFailed = $true; return }
-    for ($i = 0; $i -lt $c; $i++) {
-        $child = [IntPtr]::Zero
-        $e = [CanonEds]::EdsGetChildAtIndex($refObj, $i, [ref]$child); if ($e -ne 0 -or $child -eq [IntPtr]::Zero) { continue }
-        $script:allRefs += $child
-        $info = New-Object byte[] 512
-        $e = [CanonEds]::EdsGetDirectoryItemInfo($child, $info)
-        $fn = ""; $isf = -1
-        if ($e -eq 0) {
-            $isf = [BitConverter]::ToInt32($info, 4)
-            $end = 16; while ($end -lt 512 -and $info[$end] -ne 0) { $end++ }
-            $fn = [Text.Encoding]::ASCII.GetString($info, 16, $end - 16)
-        }
-        if ($isf -eq 0 -and $fn) { $null = $acc.Add(@{ ref = $child; name = $fn }) }
-        elseif ($depth -lt 3) { Walk $child ($depth + 1) $acc }
-    }
-}
-$e = [CanonEds]::EdsInitializeSDK(); NoteErr 'Init' $e
-if ($e -ne 0) { Cleanup; exit 4 }
-$script:inited = $true
-$e = [CanonEds]::EdsGetCameraList([ref]$script:list); NoteErr 'GetCameraList' $e
-$count = 0; [void][CanonEds]::EdsGetChildCount($script:list, [ref]$count)
-if ($count -lt 1) { Write-Output 'NO-CAMERA'; Cleanup; exit 3 }
-[void][CanonEds]::EdsGetChildAtIndex($script:list, __CAMIDX__, [ref]$script:cam)
-$e = [CanonEds]::EdsOpenSession($script:cam); NoteErr 'OpenSession' $e
-if ($e -ne 0) { Cleanup; exit 4 }
-$script:opened = $true
-[void][CanonEds]::EdsSetObjectEventHandler($script:cam, 0x200, [CanonEds]::ObjHandler, [IntPtr]::Zero)
-[void][CanonEds]::EdsSetCameraStateEventHandler($script:cam, 0x300, [CanonEds]::StateHandler, [IntPtr]::Zero)
-$buf = [Runtime.InteropServices.Marshal]::AllocHGlobal(16)
-[Runtime.InteropServices.Marshal]::WriteInt32($buf, 0, __SAVE_TO__)
-$e = [CanonEds]::EdsSetPropertyData($script:cam, 0x0B, 0, 4, $buf); NoteErr 'SetSaveTo' $e
-[Runtime.InteropServices.Marshal]::FreeHGlobal($buf)
-$cap = New-Object CanonEds+EdsCapacity
-$cap.NumberOfFreeClusters = 2147483647
-$cap.BytesPerSector = 512
-$cap.Reset = 1
-$e = [CanonEds]::EdsSetCapacity($script:cam, $cap); NoteErr 'SetCapacity' $e
-$script:walkFailed = $false
-$before = New-Object System.Collections.ArrayList
-Walk $script:cam 0 $before
-$beforeNames = @($before | ForEach-Object { $_.name })
-foreach ($r in $script:allRefs) { [void][CanonEds]::EdsRelease($r) }
-$script:allRefs = @()
-function Pump($seconds) {
-    $script:lastChange = [DateTime]::Now; $script:deadline = [DateTime]::Now.AddSeconds($seconds); $script:lastDl = [CanonEds]::Downloaded.Count
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 300
-    $timer.Add_Tick({
-        $c = [CanonEds]::Downloaded.Count
-        if ($c -ne $script:lastDl) { $script:lastDl = $c; $script:lastChange = [DateTime]::Now }
-        $created = @([CanonEds]::Log | Where-Object { $_ -match 'OBJ 0x204' }).Count
-        $settle = ($c -gt 0 -or $created -ge 2) -and (([DateTime]::Now - $script:lastChange).TotalSeconds -ge 4)
-        if ($settle -or [DateTime]::Now -gt $script:deadline) { $timer.Stop(); [System.Windows.Forms.Application]::Exit() }
-    })
-    $timer.Start()
-    [System.Windows.Forms.Application]::Run()
-}
-for ($attempt = 1; $attempt -le 3; $attempt++) {
-    if ($attempt -lt 3) {
-        $e = [CanonEds]::EdsSendCommand($script:cam, 0, 0); NoteErr "TakePicture#$attempt" $e
-    } else {
-        $e = [CanonEds]::EdsSendCommand($script:cam, 4, 3); NoteErr 'PressComplete' $e
-        Start-Sleep -Milliseconds 300
-        [void][CanonEds]::EdsSendCommand($script:cam, 4, 0)
-    }
-    Pump 14
-    $createdNow = @([CanonEds]::Log | Where-Object { $_ -match 'OBJ 0x204' }).Count
-    if ($createdNow -ge 1 -or [CanonEds]::Downloaded.Count -gt 0) { break }
-    Start-Sleep -Milliseconds 800
-}
-if (-not $script:walkFailed) {
-    Start-Sleep -Seconds 1
-    $after = New-Object System.Collections.ArrayList
-    Walk $script:cam 0 $after
-    $dlNames = @([CanonEds]::Downloaded | ForEach-Object { [IO.Path]::GetFileName($_) })
-    $newOnCard = @($after | Where-Object { ($beforeNames -notcontains $_.name) -and ($dlNames -notcontains $_.name) })
-    if (__SAVE_TO__ -eq 1 -and $newOnCard.Count -gt 0) { Write-Output 'CARDONLY|1' }
-    if (__ENUM_DL__ -eq 1) {
-        foreach ($it in $newOnCard) {
-            $path = Join-Path $outDir $it.name
-            $dpath = $path; $n = 1
-            while (Test-Path $dpath) { $dpath = $path + "." + $n; $n++ }
-            $e = [CanonEds]::TryDownload($it.ref, $dpath)
-            if ($e -eq 0 -and (Test-Path $dpath)) { [CanonEds]::Downloaded.Add($dpath) } else { NoteErr 'EnumDownload' $e }
-        }
-    }
-}
-foreach ($f in [CanonEds]::Downloaded) {
-    if (Test-Path $f) { Write-Output ("FILE|" + $f + "|" + (Get-Item $f).Length) }
-}
-$got = [CanonEds]::Downloaded.Count
-Cleanup
-if ($got -gt 0) { exit 0 } else { exit 4 }
-"##;
 
 /// Arguments for capturing one picture with libgphoto2's command line tool, per save destination.
 /// Host downloads the picture into the process's working directory (an empty temp folder prepared
@@ -902,6 +679,15 @@ pub fn parse_gphoto2_detect_ports(out: &str) -> Vec<(String, String)> {
 /// Camera names from `gphoto2 --auto-detect` output (see `parse_gphoto2_detect_ports`).
 pub fn parse_gphoto2_detect(out: &str) -> Vec<String> {
     parse_gphoto2_detect_ports(out).into_iter().map(|(n, _)| n).collect()
+}
+
+/// Whether gphoto2's output says the camera was found but its USB interface could not be claimed
+/// (libusb error -53): another driver, usually the camera maker's own, holds the device, while
+/// libgphoto2 on Windows can only capture through a WinUSB interface. Matched by text because
+/// gphoto2 exits with a generic code and the message is the only place the reason appears.
+pub fn gphoto2_claim_blocked(out: &str) -> bool {
+    let l = out.to_lowercase();
+    l.contains("could not claim") || (l.contains("libusb") && l.contains("-53"))
 }
 
 /// A script that prints one line per WIA device: `scanner|name` or `camera|name`.
@@ -1028,25 +814,6 @@ mod tests {
         // The transfer must pick a sized picture item, never a trailing folder item (Canon: MISC).
         let take = wia_take_picture_script(Path::new("x"));
         assert!(take.contains("Item Size") && take.contains("Select-Object -Last 1"));
-        // The EDSDK capture script: right API calls (incl. the capacity notice without which a
-        // Canon body answers CARD_NG), output folder and DLL candidates substituted, quotes escaped.
-        let eds = eds_take_picture_script(
-            Path::new("C:\\Users\\O'Neil\\eds"),
-            &[PathBuf::from("C:\\Canon\\EU2\\EDSDK.dll"), PathBuf::from("C:\\Canon\\EU3\\EDSDK.dll")],
-            2,
-            CaptureSaveTo::Host,
-        );
-        assert!(eds.contains("EdsGetChildAtIndex($script:list, 2,"));
-        assert!(eds.contains("EdsInitializeSDK") && eds.contains("EdsSetCapacity") && eds.contains("EdsDownload"));
-        assert!(eds.contains("FILE|") && eds.contains("O''Neil\\eds") && eds.contains("EU2\\EDSDK.dll"));
-        assert!(eds.contains("WriteInt32($buf, 0, 2)"), "Host is EdsSaveTo 2");
-        assert!(!eds.contains("__OUTDIR__") && !eds.contains("__CANDS__") && !eds.contains("__SAVE_TO__") && !eds.contains("__ENUM_DL__"));
-        // Card-only: SaveTo 1, no enumeration download, and the CARDONLY|1 report line.
-        let eds_card = eds_take_picture_script(Path::new("C:\\eds"), &[PathBuf::from("C:\\Canon\\EU2\\EDSDK.dll")], 0, CaptureSaveTo::Card);
-        assert!(eds_card.contains("WriteInt32($buf, 0, 1)"), "Card is EdsSaveTo 1");
-        assert!(eds_card.contains("CARDONLY|1") && eds_card.contains("if (0 -eq 1)"), "card-only skips the enumeration download");
-        let eds_both = eds_take_picture_script(Path::new("C:\\eds"), &[PathBuf::from("C:\\Canon\\EU2\\EDSDK.dll")], 0, CaptureSaveTo::Both);
-        assert!(eds_both.contains("WriteInt32($buf, 0, 3)"), "Both is EdsSaveTo 3");
         // libgphoto2 auto-detect parsing and capture arguments per save destination.
         assert_eq!(gphoto2_capture_args(CaptureSaveTo::Host), ["--capture-image-and-download"]);
         assert_eq!(gphoto2_capture_args(CaptureSaveTo::Both), ["--keep", "--capture-image-and-download"]);
@@ -1054,6 +821,11 @@ mod tests {
         let detect = "Model                          Port\n----------------------------------------------------------\nCanon EOS 60D                  usb:001,005\nNikon DSC D5300                usb:001,006\n";
         assert_eq!(parse_gphoto2_detect(detect), ["Canon EOS 60D", "Nikon DSC D5300"]);
         assert!(parse_gphoto2_detect("").is_empty() && parse_gphoto2_detect("no cameras found\n").is_empty());
+        // A camera listed but held by another driver is told apart from other gphoto2 errors.
+        assert!(gphoto2_claim_blocked("*** Error ***\nCould not claim the USB device\n*** Error (-53: 'Unknown error') ***"));
+        assert!(gphoto2_claim_blocked("libusb_open: error -53"));
+        assert!(!gphoto2_claim_blocked("*** Error ***\nNo camera found in folder."));
+        assert!(!gphoto2_claim_blocked(""));
         assert!(wia_list_script().contains("DeviceInfos"));
     }
 

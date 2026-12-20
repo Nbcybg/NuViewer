@@ -130,7 +130,7 @@ const SPINE_THUMBS: bool = false;
 
 impl App {
     pub fn layers_visible(&self) -> bool {
-        self.layers.open && self.mode == Mode::Viewer && !self.editor.open && !self.folder.files.is_empty() && self.layers.state != State::Idle
+        self.layers.open && self.mode == Mode::Viewer && !self.folder.files.is_empty() && self.layers.state != State::Idle
     }
 
     /// The panel has its see-through, square look for every kind of content (layers of a picture, Spine, Live2D).
@@ -302,6 +302,17 @@ impl App {
         self.layers.scroll = 0;
     }
 
+    /// The graphics device was lost: a flattened picture that was on the card is made again from the same
+    /// layer set (the user's choices are untouched).
+    pub fn layers_after_loss(&mut self) {
+        if !self.layers.applied {
+            return;
+        }
+        self.layers.applied = false;
+        self.layers.dirty = true;
+        self.layers_kick();
+    }
+
     /// Called often (every redraw and wake-up): follow the picture in front, collect finished work.
     pub fn layers_sync(&mut self) {
         if !self.layers.open {
@@ -375,8 +386,13 @@ impl App {
                             invalidate(self.hwnd);
                         }
                         Err(e) => {
-                            self.layers.state = State::Failed(format!("the flattened picture does not fit the graphics card: {e}"));
-                            self.layers.dirty = false;
+                            if self.renderer.is_lost() {
+                                // The card went away, not the picture: make it again after the recovery.
+                                self.layers.dirty = true;
+                            } else {
+                                self.layers.state = State::Failed(format!("the flattened picture does not fit the graphics card: {e}"));
+                                self.layers.dirty = false;
+                            }
                         }
                     }
                 }

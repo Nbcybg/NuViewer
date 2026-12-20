@@ -178,8 +178,12 @@ fn shot(path: &Path) -> Result<Vec<u8>, String> {
     }
     let dir = out.parent().ok_or("no cache folder")?.to_path_buf();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cache folder: {e}"))?;
-    let profile = dir.join(format!("profile-{}", std::process::id()));
-    let tmp = dir.join(format!("tmp-{}.png", std::process::id()));
+    // The browser is not part of the package and cannot see this program's private AppData folder: it is
+    // given the folder's external path (which exists now, after create_dir_all) and the picture is read
+    // back from that same path. Outside a package this is the folder itself, unchanged.
+    let visible = outside_folder(&dir);
+    let profile = visible.join(format!("profile-{}", std::process::id()));
+    let tmp = visible.join(format!("tmp-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut c = Command::new(&exe);
     c.arg("--headless=new")
@@ -222,6 +226,55 @@ fn shot(path: &Path) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
+/// The folder another program can see. In an MSIX package this program's writes under `%LOCALAPPDATA%` stay
+/// in the package's LocalCache folder, which is what Windows shows to other programs; outside a package, or
+/// for a folder elsewhere (a chosen cache drive), the path is returned unchanged.
+///
+/// nv-codecs must not depend on nv-win (the window layer), so these few lines live here as well as in
+/// nv-win::package. A registered function pointer was the other option, but no crate is shared by the two
+/// (checked their dependency lists) and every program would have to register it at startup.
+#[cfg(windows)]
+fn outside_folder(path: &Path) -> PathBuf {
+    let (Some(local), Some(cache)) = (std::env::var_os("LOCALAPPDATA").map(PathBuf::from), package_local_cache()) else { return path.to_path_buf() };
+    mapped_to_cache(&cache, &local, path, |mapped| mapped.exists())
+}
+
+/// `%LOCALAPPDATA%\Packages\<package family name>\LocalCache` in a packaged process, None otherwise.
+/// GetCurrentPackageFamilyName is a plain Win32 call: cheap, and safe on every thread.
+#[cfg(windows)]
+fn package_local_cache() -> Option<PathBuf> {
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    let mut len = 0u32;
+    // A null buffer only asks for the length: ERROR_INSUFFICIENT_BUFFER with a package.
+    let rc = unsafe { GetCurrentPackageFamilyName(&mut len, None) };
+    if rc.0 != 122 || len == 0 {
+        return None;
+    }
+    let mut name = vec![0u16; len as usize];
+    if unsafe { GetCurrentPackageFamilyName(&mut len, Some(windows::core::PWSTR(name.as_mut_ptr()))) }.0 != 0 {
+        return None;
+    }
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let family = String::from_utf16_lossy(&name[..end]);
+    Some(std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("Packages").join(family).join("LocalCache"))
+}
+
+/// The pure part of `outside_folder`: a path under `local` goes into `cache\Local`, but only when that
+/// mapped path exists (`exists` says so, a parameter so the decision can be tested): a folder that is
+/// not in the cache is the user's own, in the original place, and that is the path to use.
+fn mapped_to_cache(cache: &Path, local: &Path, path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    if local.as_os_str().is_empty() {
+        return path.to_path_buf();
+    }
+    let Some(rest) = path.strip_prefix(local).ok() else { return path.to_path_buf() };
+    let mapped = cache.join("Local").join(rest);
+    if exists(&mapped) {
+        mapped
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Keep the page pictures to a few hundred: the oldest go first.
 #[cfg(windows)]
 fn prune(dir: &Path) {
@@ -259,5 +312,24 @@ mod tests {
         let p = std::env::temp_dir().join("a b").join("ü.html");
         let u = file_url(&p);
         assert!(u.starts_with("file:///") && u.contains("a%20b") && u.ends_with("%C3%BC.html"), "{u}");
+    }
+
+    #[test]
+    fn a_folder_is_mapped_into_the_packages_local_cache_only_when_it_is_there() {
+        let cache = Path::new("C:\\Users\\u\\AppData\\Local\\Packages\\Nu.PFN\\LocalCache");
+        let local = Path::new("C:\\Users\\u\\AppData\\Local");
+        let pages = local.join("NuViewer\\pages");
+        let there = |_: &Path| true;
+        let nowhere = |_: &Path| false;
+        assert_eq!(mapped_to_cache(cache, local, &pages, there), cache.join("Local\\NuViewer\\pages"));
+        // A folder the package did not write (the setup version's) is not in the cache: keep the real path.
+        assert_eq!(mapped_to_cache(cache, local, &pages, nowhere), pages);
+        // Anything else (the user's pictures, a chosen cache drive) is left exactly as it is.
+        let pics = Path::new("D:\\Pictures\\a.jpg");
+        assert_eq!(mapped_to_cache(cache, local, pics, there), pics);
+        // A prefix that only looks alike is not a match, and an empty base matches nothing.
+        let near = Path::new("C:\\Users\\u\\AppData\\LocalX\\x");
+        assert_eq!(mapped_to_cache(cache, local, near, there), near);
+        assert_eq!(mapped_to_cache(cache, Path::new(""), &pages, there), pages);
     }
 }

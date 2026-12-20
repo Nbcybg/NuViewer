@@ -76,7 +76,8 @@ impl App {
     /// Called when a folder is opened and when one has been read; a refresh of the same folder keeps
     /// the running watcher (and the events it has already reported).
     pub fn sync_watch(&mut self, dir: &Path) {
-        let allowed = self.settings.more.watch_folder && self.archive.is_none() && !self.listing.is_collection() && !dir.as_os_str().is_empty();
+        // A search lists files from many folders: the watcher of one folder would only start the search over.
+        let allowed = self.settings.more.watch_folder && self.archive.is_none() && !self.listing.is_collection() && !self.listing.is_search() && !dir.as_os_str().is_empty();
         if !allowed {
             self.stop_watch(WatchState::Off);
             return;
@@ -135,7 +136,7 @@ impl App {
             self.watch_state = if matches!(reason, WatchStop::Cancelled) { WatchState::Off } else { WatchState::Unavailable };
             kill_timer(self.hwnd, TIMER_WATCH); // nothing more comes from it
             // The folder itself is gone (deleted, or its drive unplugged): leave it, as the up key would.
-            if dir_gone && !self.listing.is_collection() {
+            if dir_gone && !self.listing.is_collection() && !self.listing.is_search() {
                 self.go_up();
             }
             invalidate(self.hwnd);

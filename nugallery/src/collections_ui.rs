@@ -36,6 +36,9 @@ impl App {
 
     /// Show the collection in `file`. One text-file read; nothing is looked up on disk for its entries.
     pub fn open_collection(&mut self, file: PathBuf, select: Vec<PathBuf>, history: bool) {
+        self.end_search();
+        // A collection is a place of its own: the words and criteria of a search do not follow into it.
+        self.set_search_criteria(nv_core::criteria::Criteria::default());
         let data = match collections::load(&file) {
             Ok(c) => c,
             Err(e) => {

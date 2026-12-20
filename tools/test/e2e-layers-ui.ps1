@@ -1,4 +1,5 @@
 param([string]$Exe, [string]$Out, [string]$Work)
+. (Join-Path $PSScriptRoot 'job.ps1')   # every program this script starts is closed when it ends
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging; using System.Text;
 public class T4 {
@@ -22,7 +23,7 @@ public class T4 {
 "@ -ReferencedAssemblies System.Drawing
 [void][T4]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Drawing
-New-Item -ItemType Directory -Force -Path $Work | Out-Null
+New-Item -ItemType Directory -Force -Path $Work, $Out | Out-Null
 $env:NUVIEWER_SETTINGS = Join-Path $Work 'settings.ini'
 Set-Content -Path $env:NUVIEWER_SETTINGS -Value "fit_enlarge = 0`nsidebar = 0`nconfirm_delete = 0`nplay_loop = 1" -Encoding ASCII
 $env:NUVIEWER_TEST = '1'
@@ -47,7 +48,7 @@ $n = 4
 $p = Start-Process $Exe -ArgumentList "`"$ora`"", '--windowed', '--new-window' -PassThru
 Start-Sleep -Milliseconds 3000
 $h = [T4]::Find([uint32]$p.Id)
-if ($h -eq [IntPtr]::Zero) { "NO WINDOW"; exit 1 }
+if ($h -eq [IntPtr]::Zero) { "NO WINDOW"; Stop-Started; exit 1 }
 function Pack($x, $y) { [IntPtr]([int](([int]$y -shl 16) -bor ([int]$x -band 0xFFFF))) }
 function Click($x, $y) { $lp = Pack $x $y; [void][T4]::PostMessage($h, 0x0200, [IntPtr]0, $lp); Start-Sleep -Milliseconds 120; [void][T4]::PostMessage($h, 0x0201, [IntPtr]1, $lp); Start-Sleep -Milliseconds 120; [void][T4]::PostMessage($h, 0x0202, [IntPtr]0, $lp); Start-Sleep -Milliseconds 500 }
 function Geo { $t = [T4]::Title($h); if ($t -match 'panel=(\d+),(\d+),(\d+),(\d+) list=(\d+),(\d+),(\d+),(\d+) row_h=([\d.]+) rows=(\d+) shown=(\d+)') { [pscustomobject]@{ p = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]); l = @([int]$Matches[5], [int]$Matches[6], [int]$Matches[7], [int]$Matches[8]); rowh = [double]$Matches[9]; rows = [int]$Matches[10]; shown = [int]$Matches[11]; title = $t } } else { $null } }
@@ -57,7 +58,7 @@ function Check($name, $ok, $detail) { $script:res += ("{0}  {1}  {2}" -f $(if ($
 # open the panel (Ctrl+L)
 [void][T4]::PostMessage($h, 0x8001, [IntPtr](0x4C -bor (1 -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds 1200
 $g0 = Geo
-if (-not $g0) { "no panel: " + [T4]::Title($h); Stop-Process -Id $p.Id -Force; exit 1 }
+if (-not $g0) { "no panel: " + [T4]::Title($h); Stop-Process -Id $p.Id -Force; Stop-Started; exit 1 }
 $d = ($g0.p[2] - $g0.p[0]) / 340.0
 Check 'panel opens with all slots shown' ($g0.shown -eq $n) "shown=$($g0.shown) rows=$($g0.rows) d=$d"
 $by = $g0.p[1] + 48 * $d + 28 * $d + 8 * $d
@@ -77,3 +78,4 @@ Check 'Reset brings it back' ((Geo).shown -eq $n) "shown=$((Geo).shown)"
 [T4]::Shot($h, (Join-Path $Out 'doc-panel.png'))
 $res
 Stop-Process -Id $p.Id -Force
+Stop-Started

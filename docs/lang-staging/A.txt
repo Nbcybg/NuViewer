@@ -1,0 +1,4 @@
+EN: editor.preset_overwrite = Replace the preset "{0}"?
+TH: แทนที่พรีเซ็ต "{0}" หรือไม่?
+EN: editor.preset_saved_at = Preset "{0}" saved to {1}
+TH: บันทึกพรีเซ็ต "{0}" ไว้ที่ {1}

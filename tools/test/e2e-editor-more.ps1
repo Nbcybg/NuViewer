@@ -52,8 +52,8 @@ function Win-Pixel([int]$cx, [int]$cy) {
 function Press-Key([int]$vk, [int]$mods = 0) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds 400 }
 function Stop-Editor { if ($script:ed -and -not $script:ed.HasExited) { $script:ed.Kill(); [void]$script:ed.WaitForExit(3000) }; $script:ed = $null }
 function Panel-Left { (Client).R - 300.0 * (Scale) }
-# The y of the middle of header i when every group is closed and the panel is not scrolled.
-function Header-Y([int]$i) { (56 + 30 * $i + 15) * (Scale) }
+# The y of the middle of header i when every group is closed, moved up by how far the panel is scrolled.
+function Header-Y([int]$i) { (56 + 30 * $i + 15) * (Scale) - [double](State 'scroll') }
 function Pic-Rect { $c = Centre; $cl = Client; $d = Scale; $aw = $cl.R - 300.0 * $d
     $s = [Math]::Min([Math]::Min($aw / 1200.0, $cl.B / 800.0), 1.0); $w = 1200 * $s; $h = 800 * $s
     @(($c[0] - $w / 2), ($c[1] - $h / 2), $w, $h) }
@@ -78,9 +78,12 @@ try {
     Check 'reset all: the green square is in the middle again' ($m.G -gt 200 -and $m.R -lt 80) "$m"
 
     # ---- presets ----
-    Click ([int]($pl + 60 * $d)) ([int](Header-Y 9))
+    # Header 10 is Presets: session 19 added the "Hue curves" section at 9 (docs/session19.md), so the four sections
+    # after the slider groups moved down by one.
+    Click ([int]($pl + 60 * $d)) ([int](Header-Y 10))
     Check 'the Presets section lists the preset file' ((State 'presets') -eq '1') (Ed-Title)
-    $first = (56 + 30 * 10 + 14) * $d
+    # The first item under the header, moved up by however far the section's own opening scrolled the panel.
+    $first = (56 + 30 * 11 + 14) * $d - [double](State 'scroll')
     Click ([int]($pl + 60 * $d)) ([int]$first)
     Start-Sleep -Milliseconds 300
     $bgPix = Win-Pixel $bg[0] $bg[1]
@@ -90,9 +93,10 @@ try {
     Check 'Ctrl+Z takes the preset back' ($bgPix.R -gt 150 -and $bgPix.G -lt 80) "$bgPix"
 
     # ---- heal tools: clone ----
-    Click ([int]($pl + 60 * $d)) ([int](Header-Y 9))   # close Presets
-    Press-Key 0x4B      # K = clone
-    Check 'K turns the clone tool on' ((State 'mode') -like 'Heal(Clone*') (Ed-Title)
+    Click ([int]($pl + 60 * $d)) ([int](Header-Y 10))   # close Presets
+    # L = clone: K is the colour picker (since session 19, see e2e-session19.ps1).
+    Press-Key 0x4C
+    Check 'L turns the clone tool on' ((State 'mode') -like 'Heal(Clone*') (Ed-Title)
     $pr = Pic-Rect
     # Ctrl+click the red background to copy from, then paint across the green square.
     Btn-Down ([int]($pr[0] + 40)) ([int]($pr[1] + 40)) $true; Btn-Up ([int]($pr[0] + 40)) ([int]($pr[1] + 40))
@@ -122,7 +126,8 @@ try {
     # ---- keystone ----
     Click ([int]($pl + 60 * $d)) ([int](Header-Y 4))   # Composition
     $top = (56 + 30 * 5 + 68) * $d                     # under the two buttons (Crop..., Crop to the picture) that open Composition
-    $pitchTrack = $top + 44 * $d + 30 * $d             # second row: Pitch
+    # The section's own opening scrolls the panel; rows are drawn that much higher.
+    $pitchTrack = $top + 44 * $d + 30 * $d - [double](State 'scroll')   # second row: Pitch
     Click ([int]($pl + 284 * $d)) ([int]$pitchTrack)   # far right: +100
     Start-Sleep -Milliseconds 400
     $pr = Pic-Rect
@@ -136,10 +141,10 @@ try {
 
     # ---- the Export section ----
     Click ([int]($pl + 60 * $d)) ([int](Header-Y 4))   # close Composition
-    Click ([int]($pl + 60 * $d)) ([int](Header-Y 10))
+    Click ([int]($pl + 60 * $d)) ([int](Header-Y 11))
     $scroll = [double](State 'scroll')
     Check 'Export is open (and the panel scrolled so it is in view when it is long)' ((State 'export') -like 'Same/*') (Ed-Title)
-    $formatY = (56 + 30 * 11 + 14) * $d - $scroll
+    $formatY = (56 + 30 * 12 + 14) * $d - $scroll
     Click ([int]($pl + 60 * $d)) ([int]$formatY)
     Check 'a click on Format picks the next one (JPEG)' ((State 'export') -like 'Jpeg/*') (Ed-Title)
     Click ([int]($pl + 60 * $d)) ([int]$formatY)
@@ -148,6 +153,7 @@ try {
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     Stop-Editor
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

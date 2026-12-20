@@ -213,7 +213,17 @@ const BUDGET_REST: f32 = 450.0;
 
 impl App {
     pub fn spine_active(&self) -> bool {
-        self.mode == Mode::Viewer && self.spine.player.is_some() && !self.editor.open
+        self.mode == Mode::Viewer && self.spine.player.is_some()
+    }
+
+    /// The graphics device was lost: the atlas, the live picture and the layer thumbnails are made again
+    /// on the next frame, and a player that gave up on the GPU may try it again (same skeleton, same pose).
+    pub fn spine_after_loss(&mut self) {
+        if let Some(p) = self.spine.player.as_mut() {
+            p.gpu_off = false;
+            p.dirty = true;
+        }
+        self.spine.thumb_key = None;
     }
 
     /// Follow the picture in front: a skeleton gets a player (and its timer), anything else drops it. Called from `poll_background`.

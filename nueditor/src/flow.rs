@@ -302,6 +302,13 @@ pub fn hand_back(origin: Origin, path: &Path) {
             }
         }
     };
+    // A program that is already up gets the front while this window still exists: closing first would hand the
+    // foreground to whatever Windows activates next.
+    let give_front = |program: Program| {
+        if let (Some(to), Some(from)) = (instance::visible_window(program), nv_win::main_window()) {
+            instance::hand_over(from, to);
+        }
+    };
     let text = path.display().to_string();
     match origin {
         Origin::Nowhere => {}
@@ -310,6 +317,7 @@ pub fn hand_back(origin: Origin, path: &Path) {
             if !instance::send_to(Program::Gallery, &req) {
                 spawn("nugallery.exe", &[]);
             }
+            give_front(Program::Gallery);
         }
         Origin::Viewer | Origin::ViewerViaGallery => {
             let from_gallery = origin == Origin::ViewerViaGallery;
@@ -317,6 +325,7 @@ pub fn hand_back(origin: Origin, path: &Path) {
             if !instance::send_to(Program::Viewer, &req) {
                 spawn("nuviewer.exe", if from_gallery { &["--from-gallery"] } else { &[] });
             }
+            give_front(Program::Viewer);
         }
     }
 }

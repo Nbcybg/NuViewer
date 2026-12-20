@@ -43,11 +43,12 @@ foreach ($s in @(
     Check 'is drawn' ((Painted $b1) -gt 200) "painted samples $(Painted $b1)"
     Start-Sleep -Milliseconds 700
     $b2 = Grab
-    if ($s.moves) { Check 'plays: the picture changes by itself' ((Differs $b1 $b2) -gt 5) "differing samples $(Differs $b1 $b2)" }
+    if ($s.moves) { Check 'plays: the picture changes by itself' ((Differs $b1 $b2) -gt 5) "differing samples $(Differs $b1 $b2)" } else { Skip 'plays: the picture changes by itself' 'the sample has no animation' }
     if ($Shots) { $b2.Save((Join-Path $Shots ("spine43-" + [IO.Path]::GetFileNameWithoutExtension($file) + '.png'))) }
     $b1.Dispose(); $b2.Dispose()
     Close-Viewer
 }
+Stop-Started
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 if ($script:fail -gt 0) { exit 1 }

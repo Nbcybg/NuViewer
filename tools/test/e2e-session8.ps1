@@ -65,7 +65,7 @@ try {
         $gone = Wait-Until { -not [In8]::IsWindow($form) } 4000
         Check 'closing Settings destroys the form' ($null -ne $gone)
         Check 'and the viewer window works again' ([In8]::IsWindowEnabled($script:win))
-    }
+    } else { Check 'the Settings window is owned by the viewer window' $false 'did not run: $form' }
     Key-Mods 0x2E 2 800          # Shift+Delete: "delete permanently?" question
     $mb = Wait-Until { $m = [In]::FindWindow('#32770', 'NuViewer'); if ($m -ne [IntPtr]::Zero) { $m } } 4000
     Check 'a question box appears' ($null -ne $mb)
@@ -73,7 +73,7 @@ try {
         Check 'the question box is owned by the viewer window' ([In8]::GetWindow($mb, 4) -eq $script:win)
         [void][In]::PostMessage($mb, 0x0111, [IntPtr]7, [IntPtr]::Zero); Start-Sleep -Milliseconds 600   # IDNO
         Check 'No keeps the file' (Test-Path "$d\a.png")
-    }
+    } else { Check 'the question box is owned by the viewer window' $false 'did not run: $mb' }
     Close-Viewer
 
     # ============================================================================================
@@ -195,7 +195,7 @@ try {
     Key 0x25 600; Key 0x25 600
     Check "Left twice is back at the cover  [$(Title)]" ((Title) -like 'page1.png*')
     Key-Mods 0x42 1 500     # Ctrl+B: right to left
-    Key 0x27 700
+    Key 0x25 700            # in Japanese reading Left is the next page (read.rs)
     Check 'right-to-left puts page 2 on the right and page 3 on the left' ((Near (Pix-At ($cx + 200) $cy) 30 200 30) -and (Near (Pix-At ($cx - 200) $cy) 30 30 220))
     Check 'the direction was saved' ((Get-Content "$sandbox\book.ini" -Raw) -match 'read_rtl = true')
     Key-Mods 0x42 1 500     # back to left to right
@@ -224,6 +224,7 @@ try {
     Close-Viewer
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:NUVIEWER_SETTINGS = $realSettings
     $env:LOCALAPPDATA = $realLocal

@@ -564,6 +564,14 @@ fn ask(text: &str) -> bool {
     unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("NuTasks"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES }
 }
 
+/// Tell the user something that went wrong at start, when there is no window yet.
+fn say(text: &str) {
+    let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(t.as_ptr()), w!("NuTasks"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
+
 fn cancel_all() {
     let open = with(|a| a.queue.counts().open()).unwrap_or(0);
     if open > 1 && !ask(&format!("Cancel the {open} pictures that are not finished?")) {
@@ -837,7 +845,22 @@ pub fn run(show: bool) {
     nv_core::plugins::load(settings.plugins);
     let quiet = std::env::var_os("NUTASKS_TEST").is_some();
 
-    let mut queue = jobs::load(&dir);
+    // A list that cannot be read is not an empty list: starting from empty and saving would throw the old work away.
+    // Nothing is started then, and the file is left untouched.
+    let mut queue = match jobs::load_checked(&dir) {
+        Ok(loaded) => {
+            if let Some(bad) = &loaded.kept_bad {
+                let text = format!("{}\n\n{}", nv_text::tr("The task list was damaged and could not be read. It was kept under another name and a new list was started."), bad.display());
+                if quiet { eprintln!("NuTasks: {text}") } else { say(&text) }
+            }
+            loaded.queue
+        }
+        Err(e) => {
+            let text = format!("{}\n\n{}\n\n({e})", nv_text::tr("NuTasks could not read its task list. Nothing was started and the list was left as it is, so no work is lost."), dir.join("queue.txt").display());
+            if quiet { eprintln!("NuTasks: {text}") } else { say(&text) }
+            return;
+        }
+    };
     queue.recover();
     // §8: capture a convert batch's still-pending power action (its `Batch::after` is only
     // cleared when the trigger decision is made) before `drop_settled` can take a settled

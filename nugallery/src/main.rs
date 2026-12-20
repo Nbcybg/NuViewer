@@ -12,10 +12,13 @@ mod app;
 mod batch_ui;
 mod chrome;
 mod collections_ui;
+mod columns;
+mod facts_ui;
 #[path = "../../nuviewer/src/colour.rs"]
 #[allow(dead_code)]
 mod colour;
 mod cpu;
+mod device_lost;
 mod draw;
 mod dupes;
 mod gfx;
@@ -32,6 +35,8 @@ mod panels;
 mod pick;
 mod preview;
 mod rating;
+mod search;
+mod search_ui;
 mod sheet;
 mod slideshow;
 mod state;

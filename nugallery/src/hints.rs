@@ -39,8 +39,9 @@ fn button_hint(b: Btn) -> &'static str {
         Btn::Up => "Up one folder (Backspace, Alt+↑)",
         Btn::Sort => "Sort by… (Ctrl+J)",
         Btn::Show => "Show only… (pictures, RAW, documents, all files)",
+        Btn::Scope => "Where to search: this folder, its subfolders, or the whole computer (fixed and removable drives, never a network drive)",
         Btn::ViewThumbs => "Thumbnails (Ctrl+1)",
-        Btn::ViewDetails => "Details: name, size, type, date (Ctrl+2)",
+        Btn::ViewDetails => "Details: name, type, size, date (Ctrl+2)",
         Btn::ViewList => "List (Ctrl+3)",
         Btn::Tools => "Tools: batch rename / convert, compress, PDF, settings",
         Btn::PinTop => "Keep the toolbar open (Ctrl+T)",
@@ -65,7 +66,13 @@ impl App {
                 return Some((key_of(&["path"]), vec![nv_text::tr("Address bar (Ctrl+L)").into_owned(), nv_text::tr("Type or paste a folder or file path and press Enter").into_owned(), self.display_dir().display().to_string()]));
             }
             if crate::gfx::contains(self.chrome.search_box, fx, fy) {
-                return Some((key_of(&["search"]), vec![nv_text::tr("Search this folder (Ctrl+F)").into_owned(), nv_text::tr("Shows only the names that contain the words").into_owned()]));
+                let scope = nv_text::tr(self.search.scope.placeholder()).into_owned();
+                let how = if self.search.scope == crate::search::Scope::Folder {
+                    nv_text::tr("Shows only the names that contain the words").into_owned()
+                } else {
+                    nv_text::tr("Enter starts the search; the scope button at the left chooses where to look").into_owned()
+                };
+                return Some((key_of(&["search"]), vec![format!("{scope} (Ctrl+F)"), how]));
             }
         }
         if let Some(i) = self.tree_row_at(fx, fy) {
@@ -77,12 +84,54 @@ impl App {
         }
         let e = self.listing.get(self.item_at(x, y)?)?;
         let mut lines = vec![e.name.clone()];
+        // A hit of a search comes from another folder: thumbnails have no room for it, so it is here - the whole
+        // path, however the column cuts it.
+        if self.listing.is_search() {
+            lines.push(crate::model::folder_text_under(e, None));
+        }
         let mut facts = vec![if e.is_dir() { nv_text::t("Folder").to_string() } else { type_label(e) }];
         if !e.is_dir() {
             facts.push(fmt_bytes(e.size));
         }
         facts.push(fmt_date(e.modified));
         lines.push(facts.join("  ·  "));
+        // What the file is, once it has been read (the details view reads it; elsewhere it may not be known yet).
+        if !e.is_dir() {
+            if let Some(f) = self.listing.facts.get(&e.id) {
+                let mut parts: Vec<String> = Vec::new();
+                if let (Some(w), Some(h)) = (f.width, f.height) {
+                    parts.push(format!("{w} × {h}"));
+                }
+                if let Some(ms) = f.duration_ms {
+                    parts.push(nv_core::facts::fmt_duration(ms));
+                }
+                if let Some(t) = f.fps.map(nv_core::facts::fmt_fps).filter(|t| !t.is_empty()) {
+                    parts.push(nv_text::tf("{0} fps", &[&t]));
+                }
+                if let Some(n) = f.frames {
+                    parts.push(nv_text::tf("{0} frames", &[&n]));
+                }
+                if let Some(c) = &f.codec {
+                    parts.push(c.clone());
+                }
+                if !parts.is_empty() {
+                    lines.push(parts.join("  ·  "));
+                }
+                if !f.tags.is_empty() {
+                    lines.push(f.tags.join(", "));
+                }
+            }
+        }
+        // A thumbnail that could not be made: the tile carries a warning sign, the hint says why (with its NV code).
+        // (A folder without pictures has no cover to make, which is not an error to report.)
+        if !e.is_dir() {
+            if let Some(err) = self.thumb_failed.get(&e.id) {
+                lines.push(nv_codecs::errors::headline(err));
+                if let Some(info) = nv_codecs::errors::code_of(err).and_then(nv_codecs::errors::info) {
+                    lines.push(info.advice.to_string());
+                }
+            }
+        }
         if e.path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("cbz")) {
             lines.push(nv_text::t("Comic archive: double-click reads it page by page in NuViewer").into());
         } else if nv_core::archive_tools::is_archive(&e.path) {
@@ -196,7 +245,7 @@ impl App {
 
 fn draw_box(r: &mut Renderer, text: &mut Text, rect: [f32; 4], lines: &[String], font: i32, lh: f32, d: f32) {
     let _ = r.fill_rect([rect[0] + 2.0 * d, rect[1] + 3.0 * d, rect[2] + 2.0 * d, rect[3] + 3.0 * d], rgb(0x000000, 0.35));
-    let _ = r.fill_rect(rect, rgb(0x0E0E0E, 0.96));
+    let _ = r.fill_rect(rect, rgb(pal::overlay(), 0.97));
     outline(r, rect, 1.0, rgb(pal::edge(), 1.0));
     for (i, l) in lines.iter().enumerate() {
         let c = if i == 0 { rgb(pal::text(), 1.0) } else { rgb(pal::dim(), 1.0) };

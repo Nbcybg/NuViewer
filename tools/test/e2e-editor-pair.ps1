@@ -69,6 +69,7 @@ flags invert="1"
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     Close-Viewer
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

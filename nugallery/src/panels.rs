@@ -82,8 +82,8 @@ impl App {
         let _ = r.fill_rect([l[2] - 1.0, l[1], l[2], l[3]], rgb(pal::edge(), 1.0));
         self.text.draw_tr(r, "Folders", font, l[0] + 12.0 * d, l[1] + 8.0 * d, rgb(pal::text(), 1.0));
         if let Some(pr) = pin_rect {
-            let _ = r.fill_rect(pr, rgb(if pin { pal::accent() } else { 0x2B2E33 }, if pin { 0.85 } else { 1.0 }));
-            self.text.draw_centered_tr(r, "Pin", small, (pr[0] + pr[2]) / 2.0, pr[1] + (pr[3] - pr[1] - line_h(small)) / 2.0, rgb(pal::text(), 1.0));
+            let _ = r.fill_rect(pr, rgb(if pin { pal::accent() } else { pal::tile() }, 1.0));
+            self.text.draw_centered_tr(r, "Pin", small, (pr[0] + pr[2]) / 2.0, pr[1] + (pr[3] - pr[1] - line_h(small)) / 2.0, rgb(if pin { nv_text::skin::current().on_accent() } else { pal::text() }, 1.0));
         }
         // Tree rows.
         r.set_clip(Some(tree_rect));
@@ -404,8 +404,8 @@ impl App {
         let _ = r.fill_rect([head[0], head[3] - 1.0, head[2], head[3]], rgb(pal::edge(), 1.0));
         self.text.draw_tr(r, "Details", font, p[0] + pad, p[1] + 8.0 * d, rgb(pal::text(), 1.0));
         if let Some(pr) = pin_rect {
-            let _ = r.fill_rect(pr, rgb(if pin { pal::accent() } else { 0x2B2E33 }, if pin { 0.85 } else { 1.0 }));
-            self.text.draw_centered_tr(r, "Pin", small, (pr[0] + pr[2]) / 2.0, pr[1] + (pr[3] - pr[1] - line_h(small)) / 2.0, rgb(pal::text(), 1.0));
+            let _ = r.fill_rect(pr, rgb(if pin { pal::accent() } else { pal::tile() }, 1.0));
+            self.text.draw_centered_tr(r, "Pin", small, (pr[0] + pr[2]) / 2.0, pr[1] + (pr[3] - pr[1] - line_h(small)) / 2.0, rgb(if pin { nv_text::skin::current().on_accent() } else { pal::text() }, 1.0));
         }
     }
 

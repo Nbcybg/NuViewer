@@ -101,7 +101,7 @@ if ($m) {
     Write-Host "      names: $((($names | Select-Object -First 8) -join ' | ')) ..."
     Check "every one of the 22 lines has a name  [$(@($names).Count) items, $(@($names | Where-Object { $_ }).Count) named]" (@($names).Count -ge 22 -and @($names | Where-Object { -not $_ }).Count -eq 0)
     Check 'the names are the words on screen, not a picture or a number' ((@($names | Where-Object { $_ -match 'Zoom' }).Count -ge 1) -and (@($names | Where-Object { $_ -eq 'Rotate & flip' }).Count -ge 1)) ($names -join '|')
-}
+} else { Check 'block under $m' $false 'the window, menu or file it waits for was missing' }
 Close-Menus
 
 }
@@ -132,10 +132,15 @@ foreach ($sc in '1.0', '1.5', '2.0') {
         Write-Host "      scale ${sc}: menu $($b.Width) x $($b.Height)"
         if ($prev) { $ratio = $b.Height / $prev; Check "the menu grows with the scale  [${sc}: height x$([math]::Round($ratio,2)) of 1.0]" ($ratio -gt ([double]$sc * 0.85) -and $ratio -lt ([double]$sc * 1.2)) }
         else { $prev = $b.Height }
-        Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x28 100; Menu-Key 0x27 1200   # Zoom
+        # Zoom is picked by its letter, not by counting Down presses: the menu opens under the real pointer when the
+        # pointer happens to be there, and hovering changes the selected row (QA #13), so a count lands anywhere.
+        Menu-Char 'z' 500; Menu-Key 0x27 1200
         $all = Menus
         if ($all.Count -ge 2) { [void](Shot-Window $all[0] ("03-scale-$sc-zoom.png")) }
-        Check "scale ${sc}: a submenu opens and is drawn" ($all.Count -ge 2)
+        $zoom = if ($all.Count -ge 2) { @(Menu-Names $all[0] | ForEach-Object { $_.Name }) } else { @() }
+        # Zoom's own lines (the first one, "Fit to screen", is ASCII; the "2×" entry starts with a plain 2).
+        $isZoom = (@($zoom) -contains 'Zoom in') -and (@($zoom | Where-Object { ([string]$_).StartsWith('2') }).Count -ge 1)
+        Check "scale ${sc}: the Zoom submenu opens and is drawn" $isZoom ($zoom -join '|')
     } else { Check "scale ${sc}: the menu opens" $false }
     Close-Menus
 }
@@ -158,7 +163,7 @@ if ($dlg) {
         $t = Wait-Until { if ((Title) -like 'c.png*') { 1 } } 5000
         Check "choosing c.png in the dialog opens it  [$(Title)]" ($null -ne $t)
     } else { [void][In]::PostMessage($dlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-}
+} else { Check 'its file name box and OK button are there' $false 'did not run: $dlg' }
 Start-Sleep -Milliseconds 400
 Inject 0x53 5                        # Ctrl+Alt+S
 $dlg = Wait-Until { $d = Dialogs; if ($d.Count) { $d[0] } } 8000
@@ -172,7 +177,7 @@ if ($dlg) {
         [void][In]::PostMessage($okb.H, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
         $w = Wait-Until { if (Test-Path $out) { Get-Item $out } } 6000
         Check 'choosing from-dialog.jpg writes a JPEG' ($null -ne $w -and $w.Length -gt 500)
-        if ($w) { $fs = [IO.File]::OpenRead($out); $b0 = $fs.ReadByte(); $b1 = $fs.ReadByte(); $fs.Close(); Check 'and it really is a JPEG (FF D8)' (($b0 -eq 0xFF) -and ($b1 -eq 0xD8)) }
+        if ($w) { $fs = [IO.File]::OpenRead($out); $b0 = $fs.ReadByte(); $b1 = $fs.ReadByte(); $fs.Close(); Check 'and it really is a JPEG (FF D8)' (($b0 -eq 0xFF) -and ($b1 -eq 0xD8)) } else { Check 'and it really is a JPEG (FF D8)' $false 'did not run: $w' }
     } else { Check 'the Save as dialog has a file name box and OK' $false; [void][In]::PostMessage($dlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
 }
 
@@ -192,6 +197,7 @@ if ($m) {
     Check "the Thai menu is drawn  [$($b.Width) x $($b.Height)]" ($b.Width -gt 200 -and $b.Height -gt 400)
 } else { Check 'the Thai menu opens' $false }
 Close-Menus
+Stop-Started -Folder $thaiDir   # the copy in the Thai folder is outside the main program folder
 $script:Exe = $exeMain
 
 }
@@ -239,6 +245,7 @@ if (-not ($isFg -and $moved)) {
 }
 
 Close-Viewer
+Stop-Started
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "`nResults: $script:pass passed, $script:fail failed, $script:skip skipped.  Pictures: $Shots"
 if ($script:fail -gt 0) { exit 1 }

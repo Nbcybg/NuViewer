@@ -2,6 +2,7 @@
 # keyboard, so it keeps working while another program (a game, say) has the focus.
 # Dot-source it:  . (Join-Path $PSScriptRoot 'lib.ps1')
 
+. (Join-Path $PSScriptRoot 'job.ps1')   # a job object: Windows closes every program this script started when it ends
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -23,6 +24,27 @@ public static class In {
     [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
     [DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr m, int pos);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(IntPtr m, uint pos, StringBuilder s, int n, uint flags);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32W pe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32W pe);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PROCESSENTRY32W { public uint dwSize; public uint cntUsage; public uint th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID; public uint cntThreads; public uint th32ParentProcessID; public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
+    // The process that owns a window.
+    public static uint PidOf(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+    // The process that started `pid` (0 if it is gone).
+    public static uint ParentOf(uint pid) {
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002, 0);
+        if (snap == new IntPtr(-1)) return 0;
+        try {
+            var pe = new PROCESSENTRY32W(); pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do { if (pe.th32ProcessID == pid) return pe.th32ParentProcessID; } while (Process32NextW(snap, ref pe));
+            }
+            return 0;
+        } finally { CloseHandle(snap); }
+    }
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc cb, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -81,14 +103,36 @@ function Close-Viewer {
     if ($script:viewer -and -not $script:viewer.HasExited) { $script:viewer.Kill(); [void]$script:viewer.WaitForExit(3000) }
     $script:viewer = $null; $script:win = [IntPtr]::Zero
 }
-function Key([int]$vk, [int]$wait = 350) { [void][In]::PostMessage($script:win, 0x0100, [IntPtr]$vk, [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
+# --- only the windows this run started ---
+# A test must never drive another run's window (or yours): a window is ours only when its process, or one of
+# its ancestors, is this PowerShell process. The result is cached per process id.
+$script:ownedPids = @{}
+function Test-OwnedPid([uint32]$procId) {
+    $k = "$procId"
+    if ($script:ownedPids.ContainsKey($k)) { return $script:ownedPids[$k] }
+    $ok = $false; $cur = $procId
+    for ($i = 0; $i -lt 8 -and $cur -ne 0; $i++) {
+        if ($cur -eq $PID) { $ok = $true; break }
+        $cur = [In]::ParentOf($cur)
+    }
+    $script:ownedPids[$k] = $ok
+    return $ok
+}
+function Assert-Owned([IntPtr]$h) {
+    if ($h -eq [IntPtr]::Zero) { return }   # no window yet: PostMessage to 0 does nothing anyway
+    $procId = [In]::PidOf($h)
+    if (-not (Test-OwnedPid $procId)) { throw "refusing to send input to window $h of process $procId`: it was not started by this script run" }
+}
+
+function Key([int]$vk, [int]$wait = 350) { Assert-Owned $script:win; [void][In]::PostMessage($script:win, 0x0100, [IntPtr]$vk, [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
 function Wheel([int]$delta, [int]$x, [int]$y, [bool]$ctrl = $false) {
+    Assert-Owned $script:win
     $lo = $(if ($ctrl) { 0x0008 } else { 0 })
     [void][In]::PostMessage($script:win, 0x020A, [IntPtr]((($delta -band 0xFFFF) -shl 16) -bor $lo), (Pack $x $y)); Start-Sleep -Milliseconds 350
 }
-function Btn-Down([int]$x, [int]$y, [bool]$ctrl = $false) { [void][In]::PostMessage($script:win, 0x0201, [IntPtr]$(if ($ctrl) { 9 } else { 1 }), (Pack $x $y)); Start-Sleep -Milliseconds 250 }
-function Btn-Move([int]$x, [int]$y, [bool]$down = $true) { [void][In]::PostMessage($script:win, 0x0200, [IntPtr]$(if ($down) { 1 } else { 0 }), (Pack $x $y)); Start-Sleep -Milliseconds 250 }
-function Btn-Up([int]$x, [int]$y) { [void][In]::PostMessage($script:win, 0x0202, [IntPtr]0, (Pack $x $y)); Start-Sleep -Milliseconds 300 }
+function Btn-Down([int]$x, [int]$y, [bool]$ctrl = $false) { Assert-Owned $script:win; [void][In]::PostMessage($script:win, 0x0201, [IntPtr]$(if ($ctrl) { 9 } else { 1 }), (Pack $x $y)); Start-Sleep -Milliseconds 250 }
+function Btn-Move([int]$x, [int]$y, [bool]$down = $true) { Assert-Owned $script:win; [void][In]::PostMessage($script:win, 0x0200, [IntPtr]$(if ($down) { 1 } else { 0 }), (Pack $x $y)); Start-Sleep -Milliseconds 250 }
+function Btn-Up([int]$x, [int]$y) { Assert-Owned $script:win; [void][In]::PostMessage($script:win, 0x0202, [IntPtr]0, (Pack $x $y)); Start-Sleep -Milliseconds 300 }
 function Click([int]$x, [int]$y) { Btn-Down $x $y; Btn-Up $x $y }
 
 # --- window pixels ---

@@ -8,7 +8,33 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib.ps1')
-Add-Type -Name Win -Namespace Um -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowEnabled(System.IntPtr h);'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace Um {
+    public static class Win {
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EP cb, IntPtr l);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr m, uint id, uint flags);
+        public delegate bool EP(IntPtr h, IntPtr l);
+        // The visible menu windows of a process (the open popup and its open submenus).
+        public static List<IntPtr> Menus(uint pid) {
+            var r = new List<IntPtr>();
+            EnumWindows((h, l) => {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(64); GetClassName(h, s, 64); if (s.ToString() == "#32768") r.Add(h); }
+                return true;
+            }, IntPtr.Zero);
+            return r;
+        }
+    }
+}
+'@
 $Bin = (Resolve-Path $Bin).Path
 if (-not (Test-Path (Join-Path $Bin 'upscale\realesrgan-ncnn-vulkan.exe'))) { Write-Host "SKIP: no engine in $Bin\upscale"; exit 0 }
 Write-Host "programs: $Bin"
@@ -25,7 +51,8 @@ $env:NUTASKS_TEST = '1'
 $env:NUTASKS_IDLE_SECS = '4'
 $env:NUVIEWER_NO_PREWARM = '1'
 Remove-Item Env:NUVIEWER_UPSCALE_DIR -ErrorAction SilentlyContinue
-Set-Content $env:NUVIEWER_SETTINGS "start_fullscreen = 0`nfit_enlarge = 0" -Encoding ASCII
+# language = en: the menu labels the test looks for are English, whatever the display language of this PC is.
+Set-Content $env:NUVIEWER_SETTINGS "start_fullscreen = 0`nfit_enlarge = 0`nlanguage = en" -Encoding ASCII
 
 $title = "NuViewer $([char]0x2014) Upscale by model"
 $started = New-Object System.Collections.ArrayList
@@ -45,6 +72,8 @@ function Make-Quarters([string]$path, [int]$w, [int]$h) {
     $g.Dispose(); $b.Save($path, [Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
 }
 function Quarters-Whole([string]$path) {
+    # A missing result is a failed check, not an exception that ends the script.
+    if (-not (Test-Path $path)) { return $false }
     $b = [Drawing.Bitmap]::FromFile($path); $ok = $true
     0..3 | ForEach-Object { $p = $b.GetPixel([int]($b.Width * (1 + 2 * ($_ % 2)) / 4), [int]($b.Height * (1 + 2 * [math]::Floor($_ / 2)) / 4)); $c = $quarter[$_]; if ([math]::Abs($p.R - $c[0]) -gt 45 -or [math]::Abs($p.G - $c[1]) -gt 45 -or [math]::Abs($p.B - $c[2]) -gt 45) { $ok = $false } }
     $b.Dispose(); $ok
@@ -52,16 +81,63 @@ function Quarters-Whole([string]$path) {
 
 # --- menus ---
 function Menu-Window { Wait-Until { $m = [In]::FindWindow('#32768', [NullString]::Value); if ($m -ne [IntPtr]::Zero -and [Um.Win]::IsWindowVisible($m)) { $m } } 5000 }
-function Menu-Lines($menuWindow) { $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero); $n = [In]::GetMenuItemCount($h); for ($i = 0; $i -lt $n; $i++) { [In]::MenuText($h, $i) } }
-function Menu-Choose($target, $lines, [string]$text) {
-    $steps = 0
-    foreach ($l in $lines) { if ($l -ne '') { $steps++ }; if ($l -like "$text*") { break } }
-    1..$steps | ForEach-Object { [void][In]::PostMessage($target, 0x0100, [IntPtr]0x28, [IntPtr]::Zero); Start-Sleep -Milliseconds 40 }
-    [void][In]::PostMessage($target, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)
+function Menu-Lines($menuWindow) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $n = [In]::GetMenuItemCount($h)
+    for ($i = 0; $i -lt $n; $i++) { [In]::MenuText($h, $i) }
+}
+# The lines of the submenu at $pos of an open popup menu (empty if that line has none).
+function Menu-SubLines($menuWindow, [int]$pos) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $sub = [In]::GetSubMenu($h, $pos)
+    if ($sub -eq [IntPtr]::Zero) { return @() }
+    $n = [In]::GetMenuItemCount($sub)
+    return @(0..($n - 1) | ForEach-Object { [In]::MenuText($sub, $_) })
+}
+# Send a key straight to the menu window: its own window procedure handles it at once. A key posted to the
+# owner window is only sometimes picked up by the menu's message loop (measured: 3 of 6 runs).
+function Menu-Key($menuWindow, [int]$vk, [int]$wait = 60) { [void][In]::SendMessage($menuWindow, 0x0100, [IntPtr]$vk, [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
+# The position of the highlighted line of an open menu (-1 if none).
+function Menu-Hilite($menuWindow) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $n = [In]::GetMenuItemCount($h)
+    for ($i = 0; $i -lt $n; $i++) { if ([Um.Win]::GetMenuState($h, [uint32]$i, 0x400) -band 0x80) { return $i } }   # MF_BYPOSITION, MF_HILITE
+    return -1
+}
+# Down until line $pos is highlighted. A menu that opens under the mouse already has a line highlighted, so
+# "nothing is selected at first, press Down $pos times" is not reliable (measured: it chose the wrong line).
+function Menu-Highlight($menuWindow, [int]$pos, [int]$n) {
+    for ($k = 0; $k -le $n; $k++) {
+        if ((Menu-Hilite $menuWindow) -eq $pos) { return $true }
+        Menu-Key $menuWindow 0x28 50
+    }
+    return $false
+}
+# Choose the line that starts with $text in the open menu: the arrow keys go over every line but the separators.
+# With -Sub the line is a submenu: Right opens it, then the $Item-th line of the submenu is chosen.
+function Menu-Choose($target, $menuWindow, [string]$text, [switch]$Sub, [int]$Item = 1) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $n = [In]::GetMenuItemCount($h)
+    $pos = -1
+    for ($i = 0; $i -lt $n; $i++) { if ([In]::MenuText($h, $i) -like "$text*") { $pos = $i; break } }
+    if ($pos -lt 0 -or -not (Menu-Highlight $menuWindow $pos $n)) { Menu-Key $menuWindow 0x1B; return }
+    if ($Sub) {
+        Menu-Key $menuWindow 0x27 300
+        # The submenu window appears a little after Right; under load 400 ms was not always enough (measured 1 of 6).
+        $subMenu = Wait-Until { $s = [Um.Win]::Menus([In]::PidOf($target)) | Where-Object { $_ -ne $menuWindow } | Select-Object -First 1; if ($s) { $s } } 5000
+        if ($subMenu) {
+            $sh = [In]::SendMessage($subMenu, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
+            $sn = [In]::GetMenuItemCount($sh)
+            $shown = @(0..($sn - 1) | Where-Object { [In]::MenuText($sh, $_) -ne '' })
+            if ($Item -ge 1 -and $Item -le $shown.Count -and (Menu-Highlight $subMenu $shown[$Item - 1] $sn)) { Menu-Key $subMenu 0x0D } else { Menu-Key $subMenu 0x1B }
+        } else { Menu-Key $menuWindow 0x1B }
+    } else {
+        Menu-Key $menuWindow 0x0D
+    }
 }
 
 # --- the Upscale by model window ---
-function Model-Window([int]$ms = 15000) { Wait-Until { $h = [In]::FindWindow('NuViewerForm', $title); if ($h -ne [IntPtr]::Zero) { $h } } $ms }
+function Model-Window([int]$ms = 30000) { Wait-Until { $h = [In]::FindWindow('NuViewerForm', $title); if ($h -ne [IntPtr]::Zero) { $h } } $ms }
 function Kid($form, [int]$id) { [In]::Children($form) | Where-Object Id -eq $id | Select-Object -First 1 }
 function Words($form, [int]$id) { (Kid $form $id).Text }
 function Enabled($form, [int]$id) { [Um.Win]::IsWindowEnabled((Kid $form $id).H) }
@@ -79,33 +155,56 @@ try {
     Make-Quarters (Join-Path $pics 'b.png') 200 160
     $g = Run 'nugallery.exe' @("`"$pics`"", '--new-window', '--windowed')
     $gw = Main-Window $g; $script:viewer = $g; $script:win = $gw
-    Start-Sleep -Milliseconds 1500
+    # The tiles must be laid out before a click can pick one: while the folder is being read the title says
+    # "opening..." and a click lands on nothing, so the right-click after it opens no menu at all (measured once).
+    $null = Wait-Until { if ($null -ne $gw -and (Title) -like '*items*' -and (Title) -notlike '*opening*') { $true } } 10000
+    Start-Sleep -Milliseconds 500
     Click 175 180
-    [void][In]::PostMessage($gw, 0x0201, [IntPtr]9, (Pack 407 180)); [void][In]::PostMessage($gw, 0x0202, [IntPtr]8, (Pack 407 180)); Start-Sleep -Milliseconds 300
+    # Both pictures are selected with Ctrl+A (the gallery's select all), sent as the test key message e2e-upscale.ps1
+    # uses: a posted Ctrl+click on the second tile did not always add it, so the batch held only one picture.
+    [void][In]::PostMessage($gw, 0x8001, [IntPtr](0x41 -bor (1 -shl 16)), [IntPtr]::Zero)
+    $two = Wait-Until { if ((Title) -like '*2 selected*') { $true } } 5000
+    Check 'both pictures are selected' ([bool]$two) (Title)
+    if (-not $two) { Write-Host '  stopping: the gallery never said "2 selected", so the batch would hold only one picture' -ForegroundColor Red; exit 1 }
     [void][In]::PostMessage($gw, 0x0205, [IntPtr]::Zero, (Pack 175 180))
     $menu = Menu-Window; $lines = @(Menu-Lines $menu)
-    Check 'the gallery menu has "Upscale by model..."' ([bool]($lines -like 'Upscale by model*')) ($lines -join ' | ')
-    Menu-Choose $gw $lines 'Upscale by model'
+    # "Quick upscale" and "Upscale by model" live in the "Upscale" submenu since the gallery menu was grouped
+    # (nugallery/src/menus.rs, Item::sub("Upscale", ...)); "Upscale by model" is its second item.
+    $up = [Array]::IndexOf($lines, ($lines | Where-Object { $_ -like 'Upscale*' } | Select-Object -First 1))
+    $subLines = if ($up -ge 0) { @(Menu-SubLines $menu $up) } else { @() }
+    Check 'the gallery menu has "Upscale by model..."' ([bool]($subLines -like 'Upscale by model*')) ("Upscale: " + ($subLines -join ' | '))
+    Menu-Choose $gw $menu 'Upscale' -Sub -Item 2
     $form = Model-Window
     Check 'it opens the window' ([bool]$form)
+    if (-not $form) { Write-Host '  stopping: the "Upscale by model" window did not open (the menu choice did not reach NuGallery)' -ForegroundColor Red; exit 1 }
     $null = Wait-Status $form 'Ready' 15000
-    Check 'for both pictures' ((Words $form $ID_GO) -eq 'Upscale 2 pictures') (Words $form $ID_GO)
-    Check 'it starts with anime 6B at 4x' (((Words $form $ID_ABOUT) -like 'Anime and line art*') -and ((Words $form $ID_RESULT) -like '320*1280*960 px*runs at 4*')) "$(Words $form $ID_RESULT)"
+    # A text read from another process can come back empty while the window's thread is busy: poll, never read once.
+    $go = Wait-Until { $t = Words $form $ID_GO; if ($t -eq 'Upscale 2 pictures') { $t } } 5000
+    Check 'for both pictures' ([bool]$go) "$(Words $form $ID_GO)"
+    $start = Wait-Until { if (((Words $form $ID_ABOUT) -like 'Anime and line art*') -and ((Words $form $ID_RESULT) -like '320*1280*960 px*runs at 4*')) { $true } } 5000
+    Check 'it starts with anime 6B at 4x' ([bool]$start) "$(Words $form $ID_RESULT)"
 
     # ---------------------------------------------------------------- 2. size choices and previews
     Type-In $form $ID_VALUE '1'
-    Check 'a size that can''t be used greys the Preview button' (-not (Enabled $form $ID_PREVIEW)) (Words $form $ID_RESULT)
+    # The window recomputes on its 100 ms tick, so one read after 400 ms can still be the old state.
+    $grey = Wait-Until { if (-not (Enabled $form $ID_PREVIEW)) { $true } } 5000
+    Check 'a size that can''t be used greys the Preview button' ([bool]$grey) "$(Words $form $ID_RESULT)"
     Type-In $form $ID_VALUE '2'
-    Check '2x: the model runs at 4x and the filter shrinks' ((Words $form $ID_RESULT) -like '*640*480 px*runs at 4*then the filter shrinks*') (Words $form $ID_RESULT)
+    $shrink = Wait-Until { $t = Words $form $ID_RESULT; if ($t -like '*640*480 px*runs at 4*then the filter shrinks*') { $t } } 5000
+    Check '2x: the model runs at 4x and the filter shrinks' ([bool]$shrink) "$(Words $form $ID_RESULT)"
     Push $form $ID_PREVIEW
     $said = Wait-Status $form 'Preview *'
     Check 'the preview is made' ($said -like 'Preview made*') $said
     Shot $form 'window-preview'
     Pick $form $ID_MODEL 3
-    Check 'after another model is chosen the window says the preview is of the earlier choice' ((Words $form $ID_RESULT) -like '*earlier choices*') (Words $form $ID_RESULT)
+    $earlier = Wait-Until { $t = Words $form $ID_RESULT; if ($t -like '*earlier choices*') { $t } } 5000
+    Check 'after another model is chosen the window says the preview is of the earlier choice' ([bool]$earlier) "$(Words $form $ID_RESULT)"
     Push $form $ID_PREVIEW
+    # The status still holds the first preview's "Preview made..." until the new run starts: wait for the new run.
+    $null = Wait-Status $form 'Running *' 30000
     $said = Wait-Status $form 'Preview made*'
-    Check 'animevideo v3 previews too' ([bool]$said -and (Words $form $ID_RESULT) -notlike '*earlier choices*') "$said"
+    $fresh = Wait-Until { $t = Words $form $ID_RESULT; if ($t -and $t -notlike '*earlier choices*') { $t } } 5000
+    Check 'animevideo v3 previews too' ([bool]$said -and [bool]$fresh) "$said"
     Pick $form $ID_FILE 0
     Check 'no engine process is left after the previews' ($null -ne (Wait-Until { if (@(Engines).Count -eq 0) { $true } } 5000))
 
@@ -131,6 +230,7 @@ try {
     $list = Join-Path $Work 'one.lst'; [IO.File]::WriteAllText($list, (Join-Path $big 'large.png'), (New-Object Text.UTF8Encoding $false))
     $w = Run 'nuviewer.exe' @('--upscale-window', "`"$list`"")
     $form = Model-Window
+    if (-not $form) { Write-Host '  stopping: the "Upscale by model" window did not open for the list' -ForegroundColor Red; exit 1 }
     $null = Wait-Status $form 'Ready' 15000
     Pick $form $ID_MODEL 1   # Remacri: the slowest, so there is time to stop it
     Push $form $ID_PREVIEW
@@ -169,7 +269,8 @@ try {
     Check 'the picture is still to be done, and no result is left half made' (((Queue-Text) -match "item`trun`t[^`t]*large\.png") -and -not (Test-Path (Join-Path $big 'large_x4plus_x2.png')))
     $null = Run 'nuviewer.exe' @('--tasks')
     $out = Join-Path $big 'large_x4plus_x2.png'
-    $null = Wait-Until { if (Test-Path $out) { $true } } 240000
+    # 10 min: the x4plus model runs on 1600x1200 at 4x, and another agent's test may share the graphics card.
+    $null = Wait-Until { if (Test-Path $out) { $true } } 600000
     Check 'started again, it makes the picture' ((Test-Path $out) -and (Size-Of $out) -eq '3200x2400' -and (Quarters-Whole $out))
     $null = Wait-Until { if (@(Tasks-Processes).Count -eq 0) { $true } } 20000
     $left = @(Get-ChildItem (Join-Path $env:NUVIEWER_TASKS_DIR 'work') -ErrorAction SilentlyContinue).Count
@@ -180,8 +281,11 @@ try {
     $env:NUVIEWER_UPSCALE_DIR = Join-Path $Work 'no-engine'
     $w = Run 'nuviewer.exe' @('--upscale-window', "`"$list`"")
     $form = Model-Window
+    if (-not $form) { Write-Host '  stopping: the "Upscale by model" window did not open without the engine' -ForegroundColor Red; exit 1 }
     $null = Wait-Status $form 'Ready' 15000
-    Check 'without the engine the window says so and offers no preview' (((Words $form $ID_ABOUT) -like '*is not there*') -and -not (Enabled $form $ID_PREVIEW) -and -not (Enabled $form $ID_GO)) (Words $form $ID_ABOUT)
+    # Polled, not read once: a text read from another process can come back empty while the window's thread is busy.
+    $noEngine = Wait-Until { if (((Words $form $ID_ABOUT) -like '*is not there*') -and -not (Enabled $form $ID_PREVIEW) -and -not (Enabled $form $ID_GO)) { $true } } 5000
+    Check 'without the engine the window says so and offers no preview' ([bool]$noEngine) "about: '$(Words $form $ID_ABOUT)' preview: $(Enabled $form $ID_PREVIEW) go: $(Enabled $form $ID_GO)"
     [void][In]::PostMessage($form, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     $null = Wait-Until { if (@(Window-Processes).Count -eq 0) { $true } } 8000
     Remove-Item (Join-Path $env:NUVIEWER_TASKS_DIR 'queue.txt') -ErrorAction SilentlyContinue
@@ -200,15 +304,18 @@ try {
         [void][In]::PostMessage($w, 0x0205, [IntPtr]::Zero, (Pack 400 300))
         $menu = Menu-Window; $lines = @(Menu-Lines $menu)
         Check "$app : the right-click menu has Upscale by model" ([bool]($lines -like 'Upscale by model*')) ($lines -join ' | ')
-        Menu-Choose $w $lines 'Upscale by model'
+        Menu-Choose $w $menu 'Upscale by model'
         $form = Model-Window
-        Check "$app : choosing it opens the window for this picture" ([bool]$form -and $null -ne (Wait-Status $form 'Ready' 15000) -and (Words $form $ID_GO) -eq 'Upscale')
+        # Polled, not read once: a text read from another process can come back empty while the window's thread is busy.
+        $readyGo = Wait-Until { if ($form -and (Words $form 102) -eq 'Ready' -and (Words $form $ID_GO) -eq 'Upscale') { $true } } 30000
+        Check "$app : choosing it opens the window for this picture" ([bool]$readyGo) "form: $([bool]$form) status: '$(if ($form) { Words $form 102 })' go: '$(if ($form) { Words $form $ID_GO })'"
         if ($form) { [void][In]::PostMessage($form, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
         $null = Wait-Until { if (@(Window-Processes).Count -eq 0) { $true } } 8000
         if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
     }
 }
 finally {
+    Stop-Started
     foreach ($p in $started) { if (-not $p.HasExited) { try { $p.Kill() } catch {} } }
     @(Tasks-Processes) + @(Window-Processes) + @(Engines) | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }

@@ -31,6 +31,10 @@ pub const TIMER_CURSOR: u32 = 5;
 pub const TIMER_UPSCALE: u32 = 9;
 /// Look whether another program changed the settings file (`ops::follow_settings`).
 pub const TIMER_SETTINGS: u32 = 10;
+/// The 400 ms rest after typing in a "subfolders" search before the walk starts (`search::search_typing_timer`).
+pub const TIMER_SEARCH: u32 = 12;
+/// Retrying the graphics device after a loss (`device_lost::recover_device`).
+pub const TIMER_LOST: u32 = 13;
 const SETTINGS_LOOK_MS: u32 = 1000;
 
 /// Pointer must rest on an edge this long before the panel there slides out, and be away this long before it goes.
@@ -55,6 +59,9 @@ pub enum Msg {
     Ratings { gen: u64, items: Vec<(u64, nv_core::xmp::Meta)> },
     /// Perceptual hashes (dHash) of the folder with scan number `gen` (a chunk of it).
     Hashes { gen: u64, items: Vec<(u64, u64)> },
+    /// Facts read from the files of the folder with scan number `gen` (a chunk), with the size and date the reader
+    /// saw, so a changed file is recognised by the cache (`facts_ui`).
+    Facts { gen: u64, items: Vec<crate::facts_ui::FactItem> },
     FolderSize { gen: u64, bytes: u64, files: u64, folders: u64, done: bool },
     JobProgress(String),
     JobDone(JobResult),
@@ -84,6 +91,10 @@ pub enum Msg {
     PreviewPlayer { id: u64, result: Result<nv_media::Player, String> },
     /// The background check of a collection finished: these paths of it are no longer on disk.
     CollectionChecked { file: PathBuf, missing: Vec<PathBuf>, total: usize },
+    /// A batch of a search's hits (and how the walk is doing), from `search.rs`.
+    SearchHits { gen: u64, hits: Vec<Entry>, folders: u64, unreadable: u64, current: PathBuf, found: usize, hidden: usize, online: u64, capped: bool, done: bool },
+    /// The stat results of a re-check of a search listing's entries (path, size and date or None when gone).
+    SearchChecked { gen: u64, items: Vec<(PathBuf, Option<(u64, i64)>)> },
 }
 
 /// Where the view was in a folder: Back and Forward return to exactly this (scroll, the focused item, the selection).
@@ -197,6 +208,11 @@ pub struct App {
     /// has finished (some pictures may be unreadable and have no hash).
     pub hash_gen: u64,
     pub hash_done: bool,
+    /// The background reading of file facts (dimensions, length, fps, frames, codec, tags) and the run's cache of
+    /// what was read (id -> size, date, facts; kept across folders, bounded).
+    pub facts: crate::facts_ui::FactsState,
+    pub facts_cache: crate::facts_ui::FactsCache,
+    pub facts_pool: Option<crate::facts_ui::FactsPool>,
     pub back: Vec<NavPoint>,
     pub forward: Vec<NavPoint>,
     /// The view to put back once the folder being opened (Back / Forward) has been read.
@@ -243,7 +259,7 @@ pub struct App {
     pub warm_done: HashSet<u64>,
     /// Thumbnails decoded before the GPU was ready.
     pub staged: Vec<(u64, nv_codecs::Image)>,
-    pub thumb_failed: HashSet<u64>,
+    pub thumb_failed: HashMap<u64, String>,
     /// Files a running job rewrites in place (quick edit): their thumbnails and previews are stale once it is done.
     pub rewritten: Vec<PathBuf>,
     /// The pictures NuTasks made in this folder that are listed already.
@@ -262,6 +278,8 @@ pub struct App {
     pub active: Option<Active>,
     pub toast: Option<(String, Instant)>,
     pub help: bool,
+    /// The help page shows the credits (C) rather than the key table.
+    pub help_credits: bool,
     /// The links among the credit lines on screen (rectangle, address).
     pub help_links: Vec<([f32; 4], String)>,
     pub rubber: Option<Rubber>,
@@ -271,6 +289,8 @@ pub struct App {
     pub archive: Option<crate::tools::ArchiveView>,
     /// The result of an unpacking, handled once its job has been cleared (a retry needs a free job slot).
     pub archive_pending: Option<Box<crate::tools::ArchiveDone>>,
+    /// Archives being unpacked one after another ("Unpack here" on several files), with how they went.
+    pub extract_queue: Option<crate::tools::ExtractQueue>,
     /// `--enter`: the archive to open as a folder once the folder it is in has been listed.
     pub enter_pending: Option<PathBuf>,
     /// A CBZ that could not be read directly; opened through the archive-folder fallback after the probe job ends.
@@ -330,6 +350,12 @@ pub struct App {
     pub watch_overflow: u32,
     /// Files written here a moment ago, so the watcher's report of them is not taken as an outside change.
     pub self_writes: crate::watch::SelfWrites,
+    /// The search (scope, criteria, the walk showing) and where its ✕ is drawn.
+    pub search: crate::search::SearchState,
+    /// The rectangle of the criteria line's ✕ (set while drawing), so a click can clear the criteria.
+    pub criteria_chip: Option<[f32; 4]>,
+    /// Recovering from a lost graphics device (`device_lost.rs`).
+    pub lost: crate::device_lost::DeviceLost,
 }
 
 pub fn worker_threads() -> usize {
@@ -357,6 +383,7 @@ impl App {
         let order = Order { key: persist.sort, descending: persist.sort_desc, shuffle: None };
         let keys = crate::keys::GalleryKeys::new(&settings.keys);
         let mut listing = Listing::new(persist.show, order);
+        listing.fact_sort = persist.fact_sort;
         listing.folders = persist.folders;
         listing.group = crate::groups::Group { by: persist.group, descending: persist.group_desc };
         listing.fold = settings.sequences.then_some(settings.sequence_min as usize);
@@ -366,6 +393,8 @@ impl App {
             Loader::new(1, false, wake.clone(), Arc::new(|p: &Path| nv_core::thumbs::make_thumb(p))),
             Loader::new(1, false, wake.clone(), Arc::new(|p: &Path| nv_core::thumbs::make_thumb(p))),
         );
+        let mut search = crate::search::SearchState::default();
+        search.scope = persist.search_scope;
         let mut app = App {
             hwnd,
             renderer: None,
@@ -386,6 +415,9 @@ impl App {
             scan_gen: 1,
             hash_gen: 0,
             hash_done: false,
+            facts: Default::default(),
+            facts_cache: Default::default(),
+            facts_pool: None,
             back: Vec::new(),
             forward: Vec::new(),
             restore: None,
@@ -415,7 +447,7 @@ impl App {
             warm_done: HashSet::new(),
             thumbs,
             staged: Vec::new(),
-            thumb_failed: HashSet::new(),
+            thumb_failed: HashMap::new(),
             rewritten: Vec::new(),
             upscale_seen: HashSet::new(),
             upscale_window_since: None,
@@ -430,12 +462,14 @@ impl App {
             active: None,
             toast: None,
             help: false,
+            help_credits: false,
             help_links: Vec::new(),
             rubber: None,
             last_mouse: (i32::MIN, i32::MIN),
             job: None,
             archive: None,
             archive_pending: None,
+            extract_queue: None,
             enter_pending: None,
             comic_fallback: None,
             job_text: String::new(),
@@ -472,6 +506,9 @@ impl App {
             watch_refreshes: 0,
             watch_overflow: 0,
             self_writes: Default::default(),
+            search,
+            criteria_chip: None,
+            lost: crate::device_lost::DeviceLost::new(),
         };
         app.start_tree();
         app.start_drive_labels();
@@ -547,7 +584,13 @@ impl App {
     }
 
     pub fn label_h(&self) -> f32 {
-        if self.persist.names && self.persist.cell >= 100.0 { crate::gfx::line_h((13.0 * self.dpi) as i32) + 8.0 * self.dpi } else { 0.0 }
+        if self.persist.names && self.persist.cell >= 100.0 {
+            // A search's hits come from other folders: a second, dim line under the name says where.
+            let second = if self.listing.is_search() { crate::gfx::line_h((11.0 * self.dpi) as i32) + 2.0 * self.dpi } else { 0.0 };
+            crate::gfx::line_h((13.0 * self.dpi) as i32) + 8.0 * self.dpi + second
+        } else {
+            0.0
+        }
     }
 
     pub fn header_h(&self) -> f32 {
@@ -560,6 +603,11 @@ impl App {
         if (self.panels.top_inset - inset).abs() > 0.5 {
             self.panels.top_inset = inset;
             self.relayout();
+            if self.test_mode {
+                // The scripts click toolbar buttons at the rectangles the title gives: they must be the current ones
+                // (the menu bar pushes the toolbar down while it shows).
+                self.update_title();
+            }
         }
     }
 
@@ -610,7 +658,9 @@ impl App {
         // Only when it does not work: a folder that can't be watched says so, the normal case says nothing.
         let watch = if self.watch_state == crate::watch::WatchState::Unavailable { " · auto refresh off" } else { "" };
         let test = if self.test_mode { self.test_suffix() } else { String::new() };
-        format!("{dir} — {n} items{sel}{ready}{loading}{watch} — NuGallery{test}")
+        // One item is said as one ("1 item", not "1 items"); Thai has no plural, its text is the same for both.
+        let count = nv_text::tf(if n == 1 { "gallery.one_item" } else { "gallery.items" }, &[&n]);
+        format!("{dir} — {count}{sel}{ready}{loading}{watch} — NuGallery{test}")
     }
 
     /// `NUGALLERY_TEST=1`: what the scripts in tools/test need to know that is only on the screen (where the rows of the folder
@@ -646,8 +696,70 @@ impl App {
         if let Some(c) = &self.listing.collection {
             s += &format!(" COL[{}|{}|{}]", c.name(), c.data.len(), self.listing.missing.len());
         }
+        if self.help {
+            s += &format!(" HELP[open credits={} links={}]", self.help_credits, self.help_links.len());
+        }
+        if !self.thumb_failed.is_empty() {
+            s += &format!(" BROKEN[{}]", self.thumb_failed.len());
+        }
+        // The details columns and where they are drawn (so a script can click a header), the facts read so far, the
+        // sort by a column and what the focused row is.
+        let lay = self.columns_layout();
+        let cols: Vec<String> = lay.iter().map(|(c, a, b)| format!("{}@{}-{}", c.id(), a.round() as i32, b.round() as i32)).collect();
+        s += &format!(" COLS[{}]", cols.join(","));
+        let (read, total, done) = self.facts_read();
+        s += &format!(" FACTS[{read}/{total}{}]", if done { " done" } else { "" });
+        s += &format!(" FSORT[{}]", match self.listing.fact_sort {
+            Some(c) => format!("{}:{}", c.id(), if self.listing.order.descending { "desc" } else { "asc" }),
+            None => "none".to_string(),
+        });
+        s += &format!(" FROW[{}]", self.focused_facts_text());
         s += &format!(" SIM[{} hashes={} done={}]", self.listing.sim_filter.id(), self.listing.hashes.len(), self.hash_done);
         s += &format!(" WATCH[{} events={} own={} refreshes={} overflow={}]", self.watch_state.id(), self.watch_events, self.watch_own, self.watch_refreshes, self.watch_overflow);
+        s += &format!(
+            " SEARCH[scope={} searching={} found={} unreadable={} stopped={} criteria={}]",
+            self.search.scope.id(),
+            if self.search.running { 1 } else { 0 },
+            self.search.found,
+            self.search.unreadable,
+            if self.search.stopped { 1 } else { 0 },
+            self.search.criteria.to_line()
+        );
+        s += &format!(" SHOW[{}]", self.listing.show.id());
+        if let Some(a) = &self.active {
+            let name = match a.focus {
+                Focus::Search => "search",
+                Focus::Path => "path",
+                Focus::Rename(_) => "rename",
+                Focus::NewFolder(_) => "newfolder",
+                Focus::Meta(_) => "meta",
+                Focus::Collection(_) => "collection",
+            };
+            s += &format!(" BOX[{name}]");
+        }
+        if let Some(rc) = self.chrome.rect_of(crate::chrome::Btn::Scope) {
+            // The label's width too: a script checks the button is wide enough for it.
+            let label = format!("{} ▾", nv_text::tr(self.search.scope.short()));
+            let tw = nv_win::text::measure(&label, crate::draw::px(13.0, self.dpi));
+            s += &format!(" SCOPE[{:.0}|{:.0}|{:.0}|{:.0}|{tw}]", rc[0], rc[1], rc[2], rc[3]);
+        }
+        let mut btns: Vec<String> = Vec::new();
+        for (b, rc) in &self.chrome.buttons {
+            let name = match b {
+                crate::chrome::Btn::Scope => "scope",
+                crate::chrome::Btn::Show => "show",
+                crate::chrome::Btn::Sort => "sort",
+                _ => continue,
+            };
+            btns.push(format!("{name}@{:.0},{:.0},{:.0},{:.0}", rc[0], rc[1], rc[2], rc[3]));
+        }
+        if !btns.is_empty() {
+            s += &format!(" TB[{}]", btns.join(";"));
+        }
+        if let Some(e) = self.sel.cursor.and_then(|c| self.listing.get(c)) {
+            // The focused row's folder as the Folder column shows it (a search cuts it at the start folder).
+            s += &format!(" FOLDER[{}]", self.listing.folder_text(e));
+        }
         s
     }
 
@@ -667,13 +779,17 @@ impl App {
     /// Open `dir` (selecting `select` in it). `history`: remember where we were so Back works. A `.lst` file is opened as
     /// the collection it is, not as a folder.
     pub fn go(&mut self, dir: PathBuf, select: Vec<PathBuf>, history: bool) {
+        // Opening a folder (or a collection) leaves a search showing; its words and criteria go with it (the
+        // dialog still remembers the last criteria for opening it again).
+        self.end_search();
+        self.set_search_criteria(nv_core::criteria::Criteria::default());
+        self.active = None;
         if !dir.is_dir() && nv_core::collections::is_list_path(&dir) {
             self.open_collection(dir, select, history);
             return;
         }
         self.push_history(&dir, history);
         self.restore = None;
-        self.active = None;
         self.listing.search.clear();
         self.timing.nav_start = Some(Instant::now());
         self.timing.reported = false;
@@ -704,6 +820,9 @@ impl App {
         self.hash_done = false;
         let gen = self.scan_gen;
         self.loading = Some(dir.clone());
+        // Another folder is being read: the detail reading of the old one stops now (it starts again when the new
+        // listing is there, if the view still wants it).
+        self.sync_facts();
         let (tx, wake, hidden) = (self.tx.clone(), self.wake.clone(), self.persist.hidden);
         std::thread::spawn(move || {
             let result = model::scan(&dir, hidden);
@@ -716,6 +835,8 @@ impl App {
     /// The files were rewritten on disk (turned, flipped, burned in ...): throw away everything drawn from their old pixels, so
     /// the next folder read makes the thumbnail, the preview, the histogram and the info again.
     pub fn forget_rewritten(&mut self, paths: &[PathBuf]) {
+        let ids: Vec<u64> = paths.iter().map(|p| model::path_id(p)).collect();
+        self.forget_facts(&ids);
         for p in paths {
             let id = model::path_id(p);
             if let Some(r) = self.renderer.as_mut() {
@@ -739,9 +860,14 @@ impl App {
     }
 
     /// Read the folder (or the collection file) again, keeping the view and the selection (plus `select`, e.g. a new copy).
+    /// A search listing is not walked again: only the entries that may have changed are checked (`search.rs`).
     pub fn refresh(&mut self, select: Vec<PathBuf>) {
         // Whatever the watcher has waiting is what led here (our own writes, usually): the scan below reads the folder anyway.
         self.watch_absorb();
+        if self.listing.is_search() {
+            self.refresh_search(select);
+            return;
+        }
         if self.listing.is_collection() {
             self.reload_collection(select);
             return;
@@ -846,6 +972,7 @@ impl App {
         }
         self.start_ratings();
         self.start_hashes();
+        self.sync_facts();
         // The first listing does not come through `start_scan` (the folder was read before the window existed).
         let dir = self.listing.dir.clone();
         self.sync_watch(&dir);
@@ -937,6 +1064,11 @@ impl App {
     }
 
     pub fn go_back(&mut self) {
+        // The search was not a place of its own in the history: Back leaves it for the folder it started from.
+        if self.listing.is_search() {
+            self.leave_search(true, false);
+            return;
+        }
         if let Some(prev) = self.back.pop() {
             let here = self.nav_point();
             self.forward.push(here);
@@ -983,6 +1115,8 @@ impl App {
     // ---- selection ---------------------------------------------------------------------------------
 
     pub fn after_focus_change(&mut self) {
+        // Another folder may be on screen now: the detail reading follows it (or stops).
+        self.sync_facts();
         // The right panel describes the focused item, after a short rest.
         self.update_title();
         if self.panels.right_shown() {
@@ -1065,7 +1199,7 @@ impl App {
         let order = vis.clone().chain(near.filter(|i| !vis.contains(i)));
         let todo: Vec<PathBuf> = order
             .filter_map(|i| self.listing.get(i))
-            .filter(|e| e.wants_thumb() && !self.has_thumb(e.id) && !self.thumb_failed.contains(&e.id))
+            .filter(|e| e.wants_thumb() && !self.has_thumb(e.id) && !self.thumb_failed.contains_key(&e.id))
             .map(|e| e.path.clone())
             .collect();
         let foreground = !todo.is_empty();
@@ -1074,6 +1208,7 @@ impl App {
             // Something on screen needs a thumbnail: the warming gives way (its job in progress is cancelled).
             self.warm.request(Vec::new());
         }
+        self.facts_visible_first();
         self.check_visible_ready();
     }
 
@@ -1104,7 +1239,10 @@ impl App {
                     }
                     match self.renderer.as_mut() {
                         Some(r) => {
-                            let _ = r.upload_thumb(id, &img);
+                            if r.upload_thumb(id, &img).is_err() && r.is_lost() {
+                                // The card is gone, not the picture: keep the pixels for the new device.
+                                self.lost.keep(id, img);
+                            }
                         }
                         None => {
                             self.staged.push((id, img));
@@ -1113,8 +1251,9 @@ impl App {
                     }
                     changed = true;
                 }
-                Err(_) => {
-                    self.thumb_failed.insert(id);
+                Err(e) => {
+                    // Keep the decoder's message (with its NV code): the tile shows a warning and the hint explains it.
+                    self.thumb_failed.insert(id, e);
                     changed = true;
                 }
             }
@@ -1144,7 +1283,10 @@ impl App {
                 self.timing.refined += 1;
                 match self.renderer.as_mut() {
                     Some(r) => {
-                        let _ = r.upload_thumb(id, &img);
+                        if r.upload_thumb(id, &img).is_err() && r.is_lost() {
+                            // The card is gone, not the picture: keep the pixels for the new device.
+                            self.lost.keep(id, img);
+                        }
                     }
                     None => {
                         self.staged.retain(|(i, _)| *i != id);
@@ -1195,9 +1337,11 @@ impl App {
     }
 
     pub fn upload_staged(&mut self) {
-        if let Some(r) = self.renderer.as_mut() {
-            for (id, img) in self.staged.drain(..) {
-                let _ = r.upload_thumb(id, &img);
+        let Some(r) = self.renderer.as_mut() else { return };
+        for (id, img) in self.staged.drain(..) {
+            if r.upload_thumb(id, &img).is_err() && r.is_lost() {
+                // The card is gone, not the picture: keep the pixels for the new device.
+                self.lost.keep(id, img);
             }
         }
     }
@@ -1223,7 +1367,7 @@ impl App {
                 continue;
             }
             total += 1;
-            if self.has_thumb(e.id) || self.thumb_failed.contains(&e.id) {
+            if self.has_thumb(e.id) || self.thumb_failed.contains_key(&e.id) {
                 ready += 1;
             }
         }
@@ -1295,7 +1439,10 @@ impl App {
                     self.hist.retain(|k, _| Some(*k) == keep);
                 }
                 if let Some(r) = self.renderer.as_mut() {
-                    let _ = r.upload_thumb(info::preview_key(id), &img);
+                    if r.upload_thumb(info::preview_key(id), &img).is_err() && r.is_lost() {
+                        // The card is gone, not the picture: keep the pixels for the new device.
+                        self.lost.keep(info::preview_key(id), img);
+                    }
                 }
                 self.preview_id = Some(id);
                 invalidate(self.hwnd);
@@ -1312,6 +1459,7 @@ impl App {
                 if let Some(r) = self.renderer.as_mut() {
                     let _ = r.resize(width, height);
                 }
+                self.recover_device(); // the resize may have found the device gone
                 self.relayout();
                 self.clamp_scroll();
                 self.request_thumbs();
@@ -1336,13 +1484,22 @@ impl App {
             }
             Event::User => self.on_user(),
             Event::Timer(id) => self.on_timer(id),
+            // Test hook (only reachable through WM_NV_INJECT_KEY; no real key has this code): the graphics device is
+            // lost as if the driver had restarted, so the recovery can be run.
+            Event::Key(0xFF20) => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.simulate_loss();
+                }
+                self.recover_device();
+            }
             Event::Key(vk) => {
-                if !self.menubar_key(vk) {
+                // The help page swallows the keys itself (including F10 / Alt menu keys), see on_key.
+                if self.help || !self.menubar_key(vk) {
                     self.on_key(vk);
                 }
             }
             Event::AltTap => {
-                if self.active.is_none() {
+                if self.active.is_none() && !self.help {
                     self.menubar.alt_tap();
                     invalidate(self.hwnd);
                 }
@@ -1351,16 +1508,20 @@ impl App {
             Event::Wheel { delta, x, y, ctrl } => self.on_wheel(delta, x, y, ctrl),
             Event::MouseDown { x, y, ctrl } => {
                 if self.help {
+                    // On the help page only the credit links do anything; a click elsewhere is swallowed.
                     if let Some((_, url)) = self.help_links.iter().find(|(r, _)| (x as f32) >= r[0] && (x as f32) < r[2] && (y as f32) >= r[1] && (y as f32) < r[3]) {
                         nv_win::shell::open_url(url);
-                        return;
                     }
+                    return;
                 }
                 if !self.menubar_press(x, y) {
                     self.on_mouse_down(x, y, ctrl, false)
                 }
             }
             Event::DoubleClick { x, y, ctrl } => {
+                if self.help {
+                    return;
+                }
                 if !self.menubar_press(x, y) {
                     self.on_mouse_down(x, y, ctrl, true)
                 }
@@ -1378,8 +1539,16 @@ impl App {
                 self.on_mouse_move(x, y, left_down)
             }
             Event::MouseUp => self.on_mouse_up(),
-            Event::RightClick { x, y } => self.on_right_click(x, y),
-            Event::MiddleClick => self.on_middle_click(),
+            Event::RightClick { x, y } => {
+                if !self.help {
+                    self.on_right_click(x, y)
+                }
+            }
+            Event::MiddleClick => {
+                if !self.help {
+                    self.on_middle_click()
+                }
+            }
             Event::Open { path, enter, .. } => {
                 // The viewer (or a second launch) says where we should be: window or fullscreen as it was.
                 if let Some(s) = nv_win::winstate::load() {
@@ -1429,27 +1598,33 @@ impl App {
         self.persist.folders = self.listing.folders;
         self.persist.sort = self.listing.order.key;
         self.persist.sort_desc = self.listing.order.descending;
+        self.persist.fact_sort = self.listing.fact_sort;
         self.persist.group = self.listing.group.by;
         self.persist.group_desc = self.listing.group.descending;
         self.persist.pin_top = self.panels.pin_top;
         self.persist.pin_left = self.panels.pin_left;
         self.persist.pin_right = self.panels.pin_right;
+        self.persist.search_scope = self.search.scope;
         self.persist.save();
-        // The viewer walks the folder in the same order as the gallery shows it.
+        // The viewer walks the folder in the same order as the gallery shows it. It has no fact columns: a sort by one
+        // is handed over as name order (the honest nearest it knows).
         let s = Settings::load();
-        let (key, descending) = (self.listing.order.key, self.listing.order.descending);
+        let (key, descending) = if self.listing.fact_sort.is_some() { (SortKey::Name, false) } else { (self.listing.order.key, self.listing.order.descending) };
         if s.sort != key || s.sort_desc != descending {
             let _ = Settings::change(|s| (s.sort, s.sort_desc) = (key, descending));
         }
     }
 
     fn on_user(&mut self) {
+        self.recover_device(); // the device-removed wait wakes us here
         // The GPU device arrives from its own thread.
         if self.renderer.is_none() {
             if let Ok(r) = self.gpu_rx.try_recv() {
                 match r {
                     Ok(gpu) => match Renderer::from_device(gpu, self.hwnd, self.size.0, self.size.1) {
-                        Ok(rend) => {
+                        Ok(mut rend) => {
+                            // The driver's "device removed" event wakes the window, so a loss is noticed without a frame being drawn.
+                            rend.watch_loss(self.wake.clone());
                             self.renderer = Some(rend);
                             self.cpu = None;
                             self.timing.gpu_ms = Some(self.ms_since_start());
@@ -1478,6 +1653,7 @@ impl App {
                 }
                 Msg::Ratings { gen, items } => self.on_ratings(gen, items),
                 Msg::Hashes { gen, items } => self.on_hashes(gen, items),
+                Msg::Facts { gen, items } => self.on_facts(gen, items),
                 Msg::Info(data) => {
                     if self.info_for == Some(data.id) {
                         self.info = Some(data);
@@ -1499,6 +1675,10 @@ impl App {
                 Msg::PickLoaded { id, data } => self.pick_loaded(id, *data),
                 Msg::PreviewPlayer { id, result } => self.pv_media_ready(id, result),
                 Msg::CollectionChecked { file, missing, total } => self.on_collection_checked(file, missing, total),
+                Msg::SearchHits { gen, hits, folders, unreadable, current, found, hidden, online, capped, done } => {
+                    self.on_search_hits(gen, hits, folders, unreadable, current, found, hidden, online, capped, done);
+                }
+                Msg::SearchChecked { gen, items } => self.on_search_checked(gen, items),
                 Msg::DriveLabel { root, label } => {
                     self.tree.set_drive_label(&root, &label);
                     self.drive_labels.insert(root, label);
@@ -1616,7 +1796,12 @@ impl App {
             TIMER_TASKBAR => self.taskbar_tick(),
             TIMER_UPSCALE => self.upscale_watch_tick(),
             TIMER_SETTINGS => self.follow_settings(),
+            TIMER_SEARCH => {
+                kill_timer(self.hwnd, TIMER_SEARCH);
+                self.search_typing_timer();
+            }
             crate::watch::TIMER_WATCH => self.watch_tick(),
+            TIMER_LOST => self.recover_device(),
             TIMER_CURSOR => {
                 kill_timer(self.hwnd, TIMER_CURSOR);
             }
@@ -1783,6 +1968,9 @@ impl App {
         let g = self.grid();
         self.scroll = self.sel.cursor.map(|c| g.scroll_to_center(c)).unwrap_or(0.0);
         self.request_thumbs();
+        self.sync_facts();
+        // The details view wants facts the thumbnail view did not: read the rows now in view.
+        self.queue_new_facts();
         self.save_state();
         invalidate(self.hwnd);
     }
@@ -1818,16 +2006,90 @@ impl App {
     }
 
     pub fn set_sort(&mut self, key: SortKey) {
-        if self.listing.order.key == key && self.listing.order.shuffle.is_none() {
+        if self.listing.order.key == key && self.listing.order.shuffle.is_none() && self.listing.fact_sort.is_none() {
             self.listing.order.descending = !self.listing.order.descending;
         } else {
             self.listing.order.key = key;
             self.listing.order.descending = false;
         }
+        self.listing.fact_sort = None;
         self.listing.order.shuffle = None;
         self.shuffle_seed = None;
         self.rearrange_keeping_focus();
         self.save_state();
+    }
+
+    /// A "Sort by" line: the shared folder key, or a details column.
+    pub fn sort_by(&mut self, s: crate::columns::GallerySort) {
+        match s {
+            crate::columns::GallerySort::Key(k) => self.set_sort(k),
+            crate::columns::GallerySort::Column(c) => self.sort_by_column(c),
+        }
+    }
+
+    /// A "View" line: the view mode, or the details columns.
+    pub fn run_view(&mut self, v: crate::state::ViewCmd) {
+        use crate::state::ViewCmd;
+        match v {
+            ViewCmd::Mode(m) => self.set_mode(m),
+            ViewCmd::Column(c) => self.toggle_column(c),
+            ViewCmd::AllColumns => self.set_columns(crate::columns::Columns::all()),
+            ViewCmd::DefaultColumns => self.set_columns(crate::columns::Columns::default_set()),
+        }
+    }
+
+    /// A click on a details header (or a "Sort by" line): sort by that column, a second time reverses it. The plain
+    /// columns keep using the shared `SortKey`; the others are the gallery's own key on top of it.
+    pub fn sort_by_column(&mut self, col: crate::columns::Col) {
+        let same = match col.base_key() {
+            Some(k) => self.listing.fact_sort.is_none() && self.listing.order.key == k && self.listing.order.shuffle.is_none(),
+            None => self.listing.fact_sort == Some(col) && self.listing.order.shuffle.is_none(),
+        };
+        if same {
+            self.listing.order.descending = !self.listing.order.descending;
+        } else {
+            match col.base_key() {
+                Some(k) => {
+                    self.listing.fact_sort = None;
+                    self.listing.order.key = k;
+                }
+                None => self.listing.fact_sort = Some(col),
+            }
+            self.listing.order.descending = false;
+        }
+        // Any header click ends a shuffle: the arrow on the column is what the order is now.
+        self.listing.order.shuffle = None;
+        self.shuffle_seed = None;
+        self.rearrange_keeping_focus();
+        self.sync_facts();
+        self.save_state();
+    }
+
+    /// Show or hide a details column (the header menu, View > Columns).
+    pub fn toggle_column(&mut self, col: crate::columns::Col) {
+        self.set_columns(self.persist.columns.toggle(col));
+    }
+
+    pub fn set_columns(&mut self, columns: crate::columns::Columns) {
+        self.persist.columns = columns;
+        self.clamp_scroll();
+        self.sync_facts();
+        self.request_thumbs();
+        self.save_state();
+        invalidate(self.hwnd);
+    }
+
+    /// Is the Folder column useful here? Only when the listing is not one folder (a collection lists paths from
+    /// many; a search does too); otherwise it is not shown and not offered.
+    pub fn folder_column(&self) -> bool {
+        self.listing.is_collection() || self.listing.is_search()
+    }
+
+    /// The columns of the details view, laid out for the window (see `columns::layout`).
+    pub fn columns_layout(&self) -> Vec<(crate::columns::Col, f32, f32)> {
+        // Tags only takes room when a listed file could show one.
+        let tags = self.listing.facts.values().any(|f| !f.tags.is_empty());
+        crate::columns::layout(self.chrome.area, self.dpi, &self.persist.columns, self.folder_column(), tags)
     }
 
     /// Group view: group by `by` (choosing the one that is already on keeps it).
@@ -1893,6 +2155,13 @@ impl App {
 
     pub fn set_show(&mut self, show: Show) {
         self.listing.show = show;
+        if self.listing.is_search() {
+            // The walk counted with the old choice: run it again with the same words and criteria (so hits the
+            // old Show hid can come back).
+            self.start_walk(self.search.scope);
+            self.save_state();
+            return;
+        }
         self.rearrange_keeping_focus();
         self.save_state();
     }
@@ -1926,13 +2195,38 @@ impl App {
         };
         self.clamp_scroll();
         self.request_thumbs();
+        // The view may hold entries the facts pass never saw (a filter cleared): read them too.
+        self.queue_new_facts();
+        self.queue_new_ratings();
         self.update_title();
         invalidate(self.hwnd);
     }
 
+    /// The search words: in scope "This folder" they filter the folder at once (with the criteria in force); in the
+    /// other scopes they are what the next walk looks for. An emptied box never takes the focus away: it stays
+    /// open for the next word (the folder comes back behind it, or the results stay when criteria are in force).
     pub fn set_search(&mut self, text: &str) {
+        // Nothing at all when the text did not change (Delete or Backspace in a box that was already empty).
+        if self.listing.search == text {
+            return;
+        }
         self.listing.search = text.to_string();
-        self.rearrange_keeping_focus();
+        match self.search.scope {
+            crate::search::Scope::Folder => {
+                self.listing.criteria = (!self.search.criteria.is_empty()).then(|| self.search.criteria.clone());
+                self.rearrange_keeping_focus();
+            }
+            _ => {
+                if text.trim().is_empty() && self.listing.is_search() && self.search.criteria.is_empty() {
+                    // The folder comes back behind the box; the box (and its caret) stays for the next word.
+                    let typing = self.active.take();
+                    self.leave_search(true, false);
+                    self.active = typing;
+                }
+                // With criteria in force the results stay: they are still an answer to them (Enter walks again).
+                invalidate(self.hwnd);
+            }
+        }
     }
 
     // ---- text boxes -----------------------------------------------------------------------------------
@@ -1988,6 +2282,9 @@ impl App {
     }
 
     fn on_char(&mut self, c: char) {
+        if self.help {
+            return; // the help page has no text of its own
+        }
         if self.active.is_none() {
             if c.is_alphanumeric() && !('1'..='5').contains(&c) {
                 self.type_ahead(c);
@@ -2001,10 +2298,13 @@ impl App {
     }
 
     fn after_text_change(&mut self) {
-        if let Some(a) = &self.active {
-            if a.focus == Focus::Search {
-                let t = a.ti.text();
-                self.set_search(&t);
+        let typed = self.active.as_ref().filter(|a| a.focus == Focus::Search).map(|a| a.ti.text());
+        if let Some(t) = typed {
+            // Through `set_search`: an emptied box stays open, and the scope decides what happens behind it.
+            self.set_search(&t);
+            if !t.trim().is_empty() && self.search.scope == crate::search::Scope::Subfolders && t.trim().chars().count() >= 2 {
+                // 400 ms after the last letter the walk starts by itself (Enter starts it at once).
+                set_timer(self.hwnd, TIMER_SEARCH, 400);
             }
         }
         invalidate(self.hwnd);
@@ -2027,9 +2327,16 @@ impl App {
             }
             Outcome::Tab => true,
             Outcome::Escape => {
-                let was = self.active.take();
-                if let Some(Active { focus: Focus::Search, .. }) = was {
-                    self.set_search("");
+                // In the search box Esc first stops a running walk (the hits stay), then leaves the results; a plain
+                // folder search just clears the words.
+                let in_search = matches!(self.active.as_ref().map(|a| &a.focus), Some(Focus::Search));
+                if in_search && (self.search.running || self.listing.is_search()) {
+                    self.search_escape();
+                } else {
+                    let was = self.active.take();
+                    if let Some(Active { focus: Focus::Search, .. }) = was {
+                        self.set_search("");
+                    }
                 }
                 invalidate(self.hwnd);
                 true
@@ -2050,7 +2357,8 @@ impl App {
         let text = a.ti.text();
         match a.focus.clone() {
             Focus::Search => {
-                self.set_search(&text);
+                self.listing.search = text;
+                self.search_commit();
             }
             Focus::Path => {
                 let p = PathBuf::from(text.trim().trim_matches('"'));
@@ -2073,12 +2381,32 @@ impl App {
 
     fn on_key(&mut self, vk: u32) {
         self.tip_hide();
+        if self.help {
+            // The help page is its own page: its keys act, every other key is swallowed, so none of the file
+            // commands behind it (Delete, F2, Ctrl+X / V ...) runs while it is open.
+            let m = nv_win::modifiers();
+            match vk {
+                0x1B | 0x70 => self.toggle_help(), // Esc / F1
+                0x43 if !m.ctrl && !m.alt => {
+                    // C: the credits and their links.
+                    self.help_credits = !self.help_credits;
+                    invalidate(self.hwnd);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.input_key(vk) {
             return;
         }
         // A text box has the keyboard: a key it did not use is still its own. Otherwise Ctrl+Z would undo a file
         // operation, Ctrl+N would open a folder box and throw the typed text away, and so on.
         if self.active.is_some() {
+            // Except the advanced search: it opens from the search box too (the box does not use its key).
+            let m = nv_win::modifiers();
+            if self.keys.lookup(vk, m.ctrl, m.shift, m.alt) == Some(crate::keys::GAction::AdvancedSearch) {
+                self.run_gallery(crate::keys::GAction::AdvancedSearch);
+            }
             return;
         }
         if vk == 0x1B && self.drag.is_some() {
@@ -2150,12 +2478,23 @@ impl App {
         }
     }
 
+    /// Open or close the help page (F1, or the Help menu line). It always opens on the key table, and while it is
+    /// open it swallows every key but its own (see `on_key`).
+    pub fn toggle_help(&mut self) {
+        self.help = !self.help;
+        self.help_credits = false;
+        invalidate(self.hwnd);
+    }
+
     fn on_escape(&mut self) {
         if self.pick_escape() {
             return;
         }
         if self.help {
             self.help = false;
+        } else if self.listing.is_search() || self.search.running {
+            // First stops the walk (the hits stay), then leaves the results for the folder.
+            self.search_escape();
         } else if let Some(j) = &self.job {
             j.cancel.store(true, Ordering::Relaxed);
             self.toast("Cancelling…");
@@ -2188,6 +2527,9 @@ impl App {
 
     fn on_wheel(&mut self, delta: i32, x: i32, y: i32, ctrl: bool) {
         self.tip_hide();
+        if self.help {
+            return;
+        }
         let (fx, fy) = (x as f32, y as f32);
         // Over a panel the wheel scrolls that panel.
         if let Some(l) = self.chrome.left.filter(|l| crate::gfx::contains(*l, fx, fy)) {
@@ -2304,6 +2646,7 @@ impl App {
             self.update_title();
             invalidate(self.hwnd);
         }
+        self.facts_sort_after_drag();
     }
 
     fn drag_move(&mut self, x: i32, y: i32) {
@@ -2377,6 +2720,12 @@ impl App {
         let (fx, fy) = (x as f32, y as f32);
         self.last_mouse = (x, y);
         self.tip_hide();
+        if let Some(chip) = self.criteria_chip {
+            if crate::gfx::contains(chip, fx, fy) {
+                self.clear_criteria();
+                return;
+            }
+        }
         if (self.pick.on || self.pick.palette_on) && self.pick_press(fx, fy) {
             return;
         }
@@ -2442,8 +2791,8 @@ impl App {
         }
         // The details header sorts.
         if self.mode == ViewMode::Details && fy >= self.chrome.area[1] && fy < self.chrome.area[1] + self.header_h() {
-            if let Some(k) = crate::draw::header_hit(self, fx) {
-                self.set_sort(k);
+            if let Some(col) = crate::draw::header_hit(self, fx) {
+                self.sort_by_column(col);
             }
             return;
         }
@@ -2653,7 +3002,7 @@ impl App {
                 self.panels.pin_right = !self.panels.pin_right;
                 self.panels_changed();
             }
-            Btn::Sort | Btn::Show | Btn::Tools => self.toolbar_menu(b),
+            Btn::Sort | Btn::Show | Btn::Tools | Btn::Scope => self.toolbar_menu(b),
         }
     }
 
@@ -2678,6 +3027,11 @@ impl App {
             if crate::gfx::contains(self.chrome.path_box, x as f32, y as f32) || crate::gfx::contains(self.chrome.search_box, x as f32, y as f32) {
                 self.box_menu(x, y);
             }
+            return;
+        }
+        // The details header: a menu to show and hide the columns.
+        if self.mode == ViewMode::Details && y as f32 >= self.chrome.area[1] && (y as f32) < self.chrome.area[1] + self.header_h() {
+            self.header_columns_menu(x, y);
             return;
         }
         if let Some(i) = self.item_at(x, y) {
@@ -2772,6 +3126,345 @@ mod tests {
         assert_eq!(app.listing.len(), 1);
         assert_eq!(app.listing.get(0).unwrap().name, "there.jpg");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An App showing a search listing of the files named in `names` (all in `dir`).
+    fn search_app(dir: &Path, names: &[&str]) -> App {
+        let mut app = test_app();
+        app.listing.dir = dir.to_path_buf();
+        app.listing.kind = model::ListingKind::Search;
+        app.listing.search_root = dir.to_path_buf();
+        app.listing.search_relative = true;
+        app.listing.all = names
+            .iter()
+            .map(|n| {
+                let p = dir.join(n);
+                let mut e = model::entry_of_path(&p);
+                e.size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                e
+            })
+            .collect();
+        app.listing.rearrange();
+        app
+    }
+
+    #[test]
+    fn a_delete_in_a_search_takes_one_hit_out_without_a_new_walk() {
+        let dir = temp_dir("search_delete");
+        for n in ["a.jpg", "b.jpg", "c.jpg"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = search_app(&dir, &["a.jpg", "b.jpg", "c.jpg"]);
+        app.sel.only(&app.listing, 0);
+        let gen = app.search.gen;
+        std::fs::remove_file(dir.join("a.jpg")).unwrap();
+        app.refresh(Vec::new());
+        assert_eq!(app.search.gen, gen, "the walk is not started again");
+        assert_eq!(app.listing.len(), 2);
+        assert_eq!(app.listing.get(0).map(|e| e.name.as_str()), Some("b.jpg"), "the next hit gets the focus");
+        assert_eq!(app.sel.cursor, Some(0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_undone_hit_comes_back_into_the_search_list() {
+        let dir = temp_dir("search_undo");
+        for n in ["a.jpg", "b.jpg"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = search_app(&dir, &["a.jpg", "b.jpg"]);
+        app.sel.only(&app.listing, 0);
+        let a = dir.join("a.jpg");
+        std::fs::remove_file(&a).unwrap();
+        app.refresh(Vec::new());
+        assert_eq!(app.listing.len(), 1);
+        std::fs::write(&a, b"xx").unwrap();
+        app.refresh(vec![a.clone()]);
+        assert_eq!(app.listing.len(), 2, "the undo's path is listed again");
+        assert!(app.listing.all.iter().any(|e| e.path == a));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hit_changed_while_results_are_showing_gets_its_details_read_again() {
+        let dir = temp_dir("search_changed");
+        for n in ["a.png", "b.png"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = search_app(&dir, &["a.png", "b.png"]);
+        app.mode = ViewMode::Details;
+        let read_all = |app: &mut App| {
+            let t = Instant::now();
+            while !app.facts.done && t.elapsed().as_secs() < 10 {
+                if let Ok(Msg::Facts { gen, items }) = app.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    app.on_facts(gen, items);
+                }
+            }
+        };
+        app.sync_facts();
+        read_all(&mut app);
+        assert_eq!(app.listing.facts.len(), 2);
+        std::fs::write(dir.join("a.png"), b"longer").unwrap();
+        app.refresh(vec![dir.join("a.png")]);
+        read_all(&mut app);
+        assert!(app.facts.done);
+        assert_eq!(app.listing.facts.len(), 2, "the changed one was read again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_folder_watcher_is_off_during_a_search_and_on_again_after() {
+        let dir = temp_dir("search_watch");
+        std::fs::write(dir.join("a.jpg"), b"x").unwrap();
+        let mut app = test_app();
+        app.settings.more.watch_folder = true;
+        app.listing.dir = dir.clone();
+        app.sync_watch(&dir);
+        assert_eq!(app.watch_state, crate::watch::WatchState::On);
+        app.start_walk(crate::search::Scope::Subfolders);
+        assert!(app.listing.is_search());
+        assert_eq!(app.watch_state, crate::watch::WatchState::Off, "no watcher while a listing from many folders is shown");
+        app.leave_search(true, false);
+        assert_eq!(app.watch_state, crate::watch::WatchState::On, "the folder is watched again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn criteria_and_words_stay_in_step_through_scopes() {
+        use nv_core::criteria::Criteria;
+        let dir = temp_dir("search_step");
+        std::fs::write(dir.join("beach.jpg"), b"x").unwrap();
+        let mut app = test_app();
+        app.listing.dir = dir.clone();
+        // The dialog in "This folder": the criteria filter at once.
+        let c = Criteria { name: vec!["beach".into()], ..Criteria::default() };
+        app.set_search_criteria(c.clone());
+        assert_eq!(app.listing.criteria, Some(c.clone()));
+        app.listing.search = "sun".into();
+        // Navigating drops the words and the criteria together (never one without the other).
+        let other = temp_dir("search_step2");
+        app.go(other.clone(), Vec::new(), false);
+        assert!(app.listing.search.is_empty());
+        assert!(app.listing.criteria.is_none() && app.search.criteria.is_empty());
+        // Subfolders starts a walk; the criteria are in force in it too.
+        app.listing.dir = dir.clone();
+        app.set_search_criteria(c.clone());
+        app.choose_scope(crate::search::Scope::Subfolders);
+        assert!(app.listing.is_search());
+        assert_eq!(app.listing.criteria, Some(c.clone()));
+        // Back to "This folder": the folder comes back with the words and criteria still working.
+        app.listing.search = "beach".into();
+        app.choose_scope(crate::search::Scope::Folder);
+        assert!(!app.listing.is_search());
+        assert_eq!(app.listing.search, "beach");
+        assert_eq!(app.listing.criteria, Some(c.clone()));
+        assert_eq!(app.search.criteria, c);
+        // Clear search: both go.
+        app.clear_search();
+        assert!(app.listing.search.is_empty() && app.listing.criteria.is_none() && app.search.criteria.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn a_hit_removed_from_a_search_keeps_the_view_and_the_focus_right() {
+        let names = ["z.jpg", "a.jpg", "m.jpg"];
+        // z, a, m in `all` while the view is sorted a, m, z: every index the buggy code used would be wrong.
+        for (gone, focus_on, expected) in [("m.jpg", "m.jpg", "z.jpg"), ("z.jpg", "z.jpg", "m.jpg"), ("a.jpg", "a.jpg", "m.jpg"), ("m.jpg", "a.jpg", "a.jpg")] {
+            let dir = temp_dir(&format!("search_order_{}_{}", gone.replace('.', "_"), focus_on.replace('.', "_")));
+            for n in names {
+                std::fs::write(dir.join(n), b"x").unwrap();
+            }
+            let mut app = search_app(&dir, &names);
+            let shown = |app: &App| app.listing.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+            let focus = |app: &App| app.sel.cursor.and_then(|c| app.listing.get(c)).map(|e| e.name.clone());
+            assert_eq!(shown(&app), ["a.jpg", "m.jpg", "z.jpg"], "the view is sorted while all keeps the given order");
+            let at = app.listing.position_of(model::path_id(&dir.join(focus_on))).unwrap();
+            app.sel.only(&app.listing, at);
+            std::fs::remove_file(dir.join(gone)).unwrap();
+            app.refresh(Vec::new());
+            assert_eq!(focus(&app).as_deref(), Some(expected), "{gone} deleted with the focus on {focus_on}: {:?}", shown(&app));
+            // Undo brings it back.
+            std::fs::write(dir.join(gone), b"x").unwrap();
+            app.refresh(vec![dir.join(gone)]);
+            assert!(shown(&app).contains(&gone.to_string()), "{gone} is listed again: {:?}", shown(&app));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // Two at once, focused on one of them: the one after them takes the focus.
+        let dir = temp_dir("search_order_two");
+        for n in names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = search_app(&dir, &names);
+        app.sel.only(&app.listing, 0); // a
+        std::fs::remove_file(dir.join("a.jpg")).unwrap();
+        std::fs::remove_file(dir.join("m.jpg")).unwrap();
+        app.refresh(Vec::new());
+        assert_eq!(app.listing.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["z.jpg"]);
+        assert_eq!(app.sel.cursor.and_then(|c| app.listing.get(c)).map(|e| e.name.as_str()), Some("z.jpg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn criteria_that_need_facts_filter_the_folder_in_the_thumbnails_view() {
+        use nv_core::criteria::Criteria;
+        use nv_core::facts::Facts;
+        let dir = temp_dir("search_criteria_facts");
+        for n in ["a.png", "b.png", "notes.txt"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = test_app();
+        assert_eq!(app.mode, ViewMode::Thumbs, "the thumbnails view is the default");
+        app.listing.dir = dir.clone();
+        app.listing.set_entries(dir.clone(), model::scan(&dir, false).unwrap());
+        assert_eq!(app.listing.len(), 3);
+        app.set_search_criteria(Criteria { width_from: Some(1000), ..Criteria::default() });
+        assert!(app.facts.running(), "the details reader starts for the criteria, in the thumbnails view too");
+        assert_eq!(app.listing.len(), 3, "nothing is known yet: everything stays");
+        let id = |app: &App, n: &str| app.listing.all.iter().find(|e| e.name == n).unwrap().id;
+        app.listing.facts.insert(id(&app, "a.png"), Facts { width: Some(1920), height: Some(1080), ..Facts::default() });
+        app.listing.facts.insert(id(&app, "b.png"), Facts { width: Some(320), ..Facts::default() });
+        app.listing.facts.insert(id(&app, "notes.txt"), Facts::default());
+        app.rearrange_keeping_focus();
+        assert_eq!(app.listing.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.png"], "only the wide one; a text file has no width at all");
+        app.clear_criteria();
+        assert_eq!(app.listing.len(), 3, "no criteria: everything");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn emptying_the_search_box_keeps_it_open_for_the_next_word() {
+        use nv_core::criteria::Criteria;
+        let dir = temp_dir("search_box");
+        std::fs::write(dir.join("one.jpg"), b"x").unwrap();
+        let mut app = search_app(&dir, &["one.jpg"]);
+        app.listing.search = "cat".into();
+        app.search.scope = crate::search::Scope::Subfolders; // the results came from a walk
+        let box_with = |text: &str| Some(Active { focus: Focus::Search, ti: TextInput::new(text), error: None });
+        // Results for "cat", the word selected and deleted: the box (and the caret) stay, the folder comes back behind it.
+        app.active = box_with("cat");
+        if let Some(a) = app.active.as_mut() {
+            a.ti = TextInput::new("");
+        }
+        app.after_text_change();
+        assert!(matches!(app.active.as_ref().map(|a| &a.focus), Some(Focus::Search)), "the box keeps the keyboard");
+        assert!(!app.listing.is_search(), "the folder is back behind it");
+        // Typing "dog": the box holds it, and the 400 ms rest (or Enter) starts a walk for it.
+        if let Some(a) = app.active.as_mut() {
+            a.ti = TextInput::new("dog");
+        }
+        app.after_text_change();
+        assert_eq!(app.listing.search, "dog");
+        assert_eq!(app.active.as_ref().map(|a| a.ti.text()), Some("dog".to_string()), "the box holds the new word");
+        app.search_typing_timer();
+        assert!(app.listing.is_search() && app.search.running, "a walk for dog starts");
+        // The same with criteria: the results stay as they are (they still answer the criteria).
+        app.stop_search();
+        app.listing.search = "cat".into();
+        app.set_search_criteria(Criteria { name: vec!["cat".into()], ..Criteria::default() });
+        app.active = box_with("");
+        app.set_search("");
+        assert!(app.listing.is_search(), "the results stay for the criteria");
+        assert!(matches!(app.active.as_ref().map(|a| &a.focus), Some(Focus::Search)));
+        // Empty -> empty: nothing at all.
+        let (gen, before) = (app.search.gen, app.listing.len());
+        app.set_search("");
+        assert_eq!((app.search.gen, app.listing.len()), (gen, before));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the real readers: a pass that started with an empty list (a search has no hits yet) must still read
+    /// what comes later, the second pass of the same readers included.
+    #[test]
+    fn a_pass_that_started_empty_reads_the_files_that_come_later() {
+        let dir = temp_dir("facts_empty_start");
+        for n in ["a.png", "b.png"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = test_app();
+        app.mode = ViewMode::Details;
+        for pass in 1..=2 {
+            app.scan_gen += 1;
+            app.listing.set_entries(dir.clone(), Vec::new());
+            app.sync_facts();
+            assert!(app.facts.done && app.facts.gen == app.scan_gen, "pass {pass} starts with nothing to read");
+            app.listing.set_entries(dir.clone(), model::scan(&dir, false).unwrap());
+            (app.facts_cache, app.listing.facts) = (Default::default(), Default::default());
+            app.rearrange_keeping_focus();
+            let t = Instant::now();
+            while !app.facts.done && t.elapsed().as_secs() < 10 {
+                if let Ok(Msg::Facts { gen, items }) = app.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    app.on_facts(gen, items);
+                }
+            }
+            assert_eq!((app.facts.read, app.facts.total), (2, 2), "pass {pass}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_that_come_into_view_later_are_read_too() {
+        use nv_core::criteria::Criteria;
+        use nv_core::facts::Facts;
+        let dir = temp_dir("facts_late");
+        for n in ["wide.png", "small.png", "notes.txt"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let mut app = test_app();
+        app.listing.dir = dir.clone();
+        app.listing.set_entries(dir.clone(), model::scan(&dir, false).unwrap());
+        // A word that matches nothing: the view is empty and the pass ends at once.
+        app.listing.search = "zzz".into();
+        app.rearrange_keeping_focus();
+        app.set_search_criteria(Criteria { width_from: Some(1000), ..Criteria::default() });
+        app.sync_facts();
+        assert!(app.facts.done, "nothing in view: the pass is over");
+        let gen = app.facts.gen;
+        assert_ne!(gen, 0);
+        // The word is cleared: every file comes into view and is queued.
+        app.listing.search.clear();
+        app.rearrange_keeping_focus();
+        assert_eq!(app.facts.total, 3, "the three files are queued now");
+        assert!(!app.facts.done);
+        // Nothing is queued twice.
+        app.rearrange_keeping_focus();
+        assert_eq!(app.facts.total, 3);
+        // Their facts arrive: only the matching one stays under width >= 1000.
+        let id = |app: &App, n: &str| app.listing.all.iter().find(|e| e.name == n).unwrap().id;
+        let items = vec![
+            crate::facts_ui::FactItem { id: id(&app, "wide.png"), meta: Some((1, 1)), facts: Facts { width: Some(1920), ..Facts::default() } },
+            crate::facts_ui::FactItem { id: id(&app, "small.png"), meta: Some((1, 1)), facts: Facts { width: Some(100), ..Facts::default() } },
+            crate::facts_ui::FactItem { id: id(&app, "notes.txt"), meta: Some((1, 1)), facts: Facts::default() },
+        ];
+        app.on_facts(gen, items);
+        assert_eq!(app.listing.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["wide.png"]);
+
+        // The same by Show: a filter that hides everything, then all files.
+        let dir2 = temp_dir("facts_show");
+        for n in ["a.png", "b.txt"] {
+            std::fs::write(dir2.join(n), b"x").unwrap();
+        }
+        let mut app = test_app();
+        app.listing.dir = dir2.clone();
+        app.listing.set_entries(dir2.clone(), model::scan(&dir2, false).unwrap());
+        app.listing.show = Show::Tiff; // nothing here is a TIFF
+        app.rearrange_keeping_focus();
+        app.set_search_criteria(Criteria { width_from: Some(1000), ..Criteria::default() });
+        app.sync_facts();
+        assert!(app.facts.done);
+        app.set_show(Show::All);
+        assert_eq!(app.facts.total, 2, "both files are queued after Show changed");
+        // A file read earlier in this run is answered from the cache: the list is filtered with it at once.
+        app.listing.facts.clear();
+        app.facts.queued.clear();
+        for n in ["a.png", "b.txt"] {
+            let e = app.listing.all.iter().find(|e| e.name == n).unwrap();
+            app.facts_cache.put(e.id, e.size, e.modified, Facts { width: Some(100), ..Facts::default() });
+        }
+        app.rearrange_keeping_focus();
+        assert_eq!(app.listing.len(), 0, "both are known to be too small");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 
     #[test]

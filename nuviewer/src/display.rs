@@ -58,6 +58,16 @@ impl Display {
 impl App {
     // ---- the first picture ----------------------------------------------------------------------
 
+    /// The graphics device was lost: the CPU-made first frame and the canvas picture's texture are gone
+    /// with it. Forgetting what was loaded makes the canvas picture decode again; the proxy cannot be
+    /// remade (its pixels were the boot's), so it is simply dropped.
+    pub fn display_after_loss(&mut self) {
+        self.disp.proxy = None;
+        self.disp.bg_loaded = String::new();
+        self.disp.bg_loading = String::new();
+        self.disp.bg_rx = None;
+    }
+
     /// Hand the first picture's CPU preview to the GPU (see `Proxy`). Only with the plain canvas colour, which is what the preview
     /// was flattened over.
     pub fn install_proxy(&mut self, p: Preview) {

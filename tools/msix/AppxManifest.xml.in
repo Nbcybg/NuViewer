@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NuViewer MSIX manifest template. tools\package-msix.ps1 fills in the @...@ fields and writes
+  AppxManifest.xml next to the programs. The logos are the PNGs from tools\msix\assets
+  (made by tools\msix\make-logos.ps1 from assets\icons).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap uap3 rescap desktop">
+
+  <Identity Name="@IDENTITY_NAME@" Publisher="@PUBLISHER@" Version="@PACKAGE_VERSION@" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>NuViewer</DisplayName>
+    <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Fast, lightweight image viewer for pictures, camera RAW, documents and 3D files</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+@RESOURCES@
+  </Resources>
+
+  <Applications>
+    <Application Id="NuViewer" Executable="nuviewer.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuViewer" Description="Fast, lightweight image viewer" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuViewer\Square150x150Logo.png" Square44x44Logo="Assets\NuViewer\Square44x44Logo.png" />
+      <Extensions>
+        <!-- One association for every image type NuViewer can open (the list in crates\nv-win\src\assoc.rs).
+             Declaring them only adds NuViewer to "Open with": Windows still asks the user before it becomes the default.
+             Parameters="&quot;%1&quot;" makes the command line exactly  nuviewer.exe "<file>"  (quoted, so a path with
+             spaces stays one argument) - what nuviewer.exe reads: the first argument that is not a flag. -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="nuviewer-images" Parameters="&quot;%1&quot;">
+            <uap:DisplayName>NuViewer image</uap:DisplayName>
+            <uap:SupportedFileTypes>
+@FILE_TYPES@
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="NuGallery" Executable="nugallery.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuGallery" Description="The folder browser for pictures" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuGallery\Square150x150Logo.png" Square44x44Logo="Assets\NuGallery\Square44x44Logo.png" />
+    </Application>
+    <Application Id="NuEditor" Executable="nueditor.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuEditor" Description="The picture editor" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuEditor\Square150x150Logo.png" Square44x44Logo="Assets\NuEditor\Square44x44Logo.png" />
+    </Application>
+    <Application Id="NuImporter" Executable="nuimporter.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuImporter" Description="Bring pictures in from the screen, the clipboard, files, drives and cameras" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuImporter\Square150x150Logo.png" Square44x44Logo="Assets\NuImporter\Square44x44Logo.png" />
+    </Application>
+    <Application Id="NuNote" Executable="nunote.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuNote" Description="The notepad with syntax colours and rendered Markdown" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuNote\Square150x150Logo.png" Square44x44Logo="Assets\NuNote\Square44x44Logo.png" />
+    </Application>
+    <Application Id="NuQuick" Executable="nuquick.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="NuQuick" Description="Space-bar preview in Explorer, from the tray" BackgroundColor="transparent"
+        Square150x150Logo="Assets\NuQuick\Square150x150Logo.png" Square44x44Logo="Assets\NuQuick\Square44x44Logo.png" />
+      <Extensions>
+        <!-- Listed in Task Manager > Startup as NuQuick, switched off: it runs when the user turns it on there. -->
+        <desktop:Extension Category="windows.startupTask" Executable="nuquick.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="NuQuickStartup" Enabled="false" DisplayName="NuQuick" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- The programs are Win32 desktop programs (the whole UI is drawn by them), so they need full trust.
+         No other capability is declared: they use no network, no location, no camera API (the camera is reached
+         through the bundled libgphoto2 as an ordinary desktop program). -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

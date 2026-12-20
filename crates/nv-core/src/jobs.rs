@@ -809,8 +809,72 @@ fn queue_file(dir: &Path) -> PathBuf {
     dir.join("queue.txt")
 }
 
+/// Read `queue.txt`, trying again for a moment when another program holds it (a virus scanner, a backup tool), the
+/// same wait `store` does around its rename. `Ok(None)` = there is no file (an empty queue); any other error that
+/// stays is returned.
+fn read_queue(dir: &Path) -> std::io::Result<Option<String>> {
+    let file = queue_file(dir);
+    let mut tries = 0;
+    loop {
+        match std::fs::read_to_string(&file) {
+            Ok(text) => return Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) if tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// What `load_checked` read, and what happened to a queue file that could not be parsed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Loaded {
+    pub queue: Queue,
+    /// A damaged queue file was moved to this name (never deleted) before an empty queue was started.
+    pub kept_bad: Option<PathBuf>,
+}
+
+/// Read the queue for the program that writes it. `NotFound` is an empty queue; a file that cannot be read even after
+/// the retries is an error, and nothing is written in that case: the caller must not save over a queue it could not
+/// read. A file that does not parse (not even its `nutasks 1` header, or no picture left of lines that held some) is
+/// moved to `queue.bad-<time>` and an empty queue is returned with `kept_bad` naming it.
+pub fn load_checked(dir: &Path) -> std::io::Result<Loaded> {
+    let Some(text) = read_queue(dir)? else { return Ok(Loaded { queue: Queue::default(), kept_bad: None }) };
+    let queue = Queue::parse(&text);
+    let damaged = !text.starts_with("nutasks 1") || (queue.batches.is_empty() && text.lines().any(|l| l.starts_with("item\t") || l.starts_with("batch\t") || l.starts_with("model\t")));
+    if !damaged {
+        return Ok(Loaded { queue, kept_bad: None });
+    }
+    // Keep the damaged file under another name (never delete it) and start a fresh list.
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mut bad = dir.join(format!("queue.bad-{millis}"));
+    let mut n = 1;
+    while bad.exists() {
+        bad = dir.join(format!("queue.bad-{millis}-{n}"));
+        n += 1;
+    }
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(queue_file(dir), &bad) {
+            Err(_) if tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => {
+                done?;
+                break;
+            }
+        }
+    }
+    Ok(Loaded { queue: Queue::default(), kept_bad: Some(bad) })
+}
+
+/// The queue for callers that only show it. A file that cannot be read at the moment reads as empty here; the
+/// program that writes the queue uses `load_checked` and never saves over it.
 pub fn load(dir: &Path) -> Queue {
-    std::fs::read_to_string(queue_file(dir)).map(|t| Queue::parse(&t)).unwrap_or_default()
+    read_queue(dir).ok().flatten().map(|t| Queue::parse(&t)).unwrap_or_default()
 }
 
 pub fn store(dir: &Path, q: &Queue) -> std::io::Result<()> {
@@ -1283,6 +1347,53 @@ mod tests {
         assert_eq!(q.batches[0].task, Task::Convert(spec));
         assert_eq!(q.batches[0].items.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), files, "paths with spaces intact");
         assert_eq!(load(&d), q);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_held_queue_file_is_an_error_not_an_empty_queue_and_is_not_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("nv_jobs_unreadable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // No file at all: a fresh start.
+        let fresh = load_checked(&d).unwrap();
+        assert_eq!((fresh.queue, fresh.kept_bad), (Queue::default(), None));
+        let mut q = Queue::default();
+        q.add(spec(), paths(&["a", "b"]));
+        store(&d, &q).unwrap();
+        let before = std::fs::read_to_string(d.join("queue.txt")).unwrap();
+        // Held with no sharing, as a virus scanner or a backup tool can do for a moment.
+        let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(d.join("queue.txt")).unwrap();
+        let r = load_checked(&d);
+        assert!(r.is_err(), "a held file must not read as an empty queue");
+        drop(held);
+        assert_eq!(std::fs::read_to_string(d.join("queue.txt")).unwrap(), before, "nothing wrote over it");
+        // Once it is let go the whole queue is back.
+        assert_eq!(load_checked(&d).unwrap().queue, q);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_queue_is_kept_as_a_backup_before_a_fresh_one_starts() {
+        let d = std::env::temp_dir().join(format!("nv_jobs_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("queue.txt"), "this is not a queue\n").unwrap();
+        let loaded = load_checked(&d).unwrap();
+        assert!(loaded.queue.batches.is_empty());
+        let bad = loaded.kept_bad.expect("the damaged file is kept");
+        assert!(bad.exists());
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "this is not a queue\n");
+        assert!(!d.join("queue.txt").exists(), "moved, not copied");
+        // A header with only picture lines left (their batches damaged) is kept too.
+        std::fs::write(d.join("queue.txt"), "nutasks 1\npaused\t0\t\nitem\twait\tC:\\a.png\t\n").unwrap();
+        let loaded = load_checked(&d).unwrap();
+        assert!(loaded.kept_bad.is_some());
+        // A good queue is not moved anywhere.
+        let mut q = Queue::default();
+        q.add(spec(), paths(&["a"]));
+        store(&d, &q).unwrap();
+        assert_eq!(load_checked(&d).unwrap(), Loaded { queue: q, kept_bad: None });
         let _ = std::fs::remove_dir_all(&d);
     }
 }

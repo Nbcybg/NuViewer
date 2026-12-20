@@ -193,8 +193,10 @@ impl App {
         }
     }
 
-    /// File indices to keep decoded in read mode: the spread on screen, then the next one and the previous one (the
-    /// direction of travel first), then one more ahead. Both pages of each.
+    /// File indices to keep decoded in read mode: the spread on screen first, then the spreads around it, as many
+    /// as the memory choice keeps (Settings > Viewer): Low only the next one, Balanced (and Custom) the next one and
+    /// the previous one, Fast also one more ahead. Both pages of each. A minimised window keeps only the spread on
+    /// screen.
     pub fn read_wanted(&self) -> Vec<usize> {
         if self.current_is_cbz_path() && !self.is_cbz_document() {
             return vec![self.folder.index]; // wait for page 1 to supply the count before prefetching virtual pages
@@ -205,11 +207,22 @@ impl App {
         let next = |s: usize| spread::next_start(n, self.read.anchor, s, &wide);
         let prev = |s: usize| spread::prev_start(n, self.read.anchor, s, &wide);
         let mut starts = vec![start];
-        let (ahead, behind) = if self.dir >= 0 { (next(start), prev(start)) } else { (prev(start), next(start)) };
-        starts.extend(ahead);
-        starts.extend(behind);
-        if let Some(a) = ahead {
-            starts.extend(if self.dir >= 0 { next(a) } else { prev(a) });
+        if !self.minimized {
+            let (ahead, behind) = if self.dir >= 0 { (next(start), prev(start)) } else { (prev(start), next(start)) };
+            match self.settings.more.memory_use {
+                MemoryUse::Low => starts.extend(ahead),
+                MemoryUse::Balanced | MemoryUse::Custom => {
+                    starts.extend(ahead);
+                    starts.extend(behind);
+                }
+                MemoryUse::Fast => {
+                    starts.extend(ahead);
+                    starts.extend(behind);
+                    if let Some(a) = ahead {
+                        starts.extend(if self.dir >= 0 { next(a) } else { prev(a) });
+                    }
+                }
+            }
         }
         let mut out = Vec::new();
         for s in starts {

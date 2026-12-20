@@ -58,7 +58,11 @@ try {
     Start-Sleep -Milliseconds 250
     $after = Green-Box $cx $cy 420
     Check 'zooming rerenders the page at more than twice the first render resolution' ($null -ne $sharp) (Title)
-    Check 'the page keeps the same apparent size after the sharper texture arrives' (([math]::Abs($before[0] - $after[0]) -le 3) -and ([math]::Abs($before[1] - $after[1]) -le 3)) "before=$($before -join ',') after=$($after -join ',')"
+    # The first render is deliberately coarse (NV_RENDER_LONG), so the edges of the green square are a few pixels fuzzy
+    # there: the width and the height may differ a little, but the box must not move or change size like a new zoom would.
+    $jump = @([math]::Abs($before[0] - $after[0]), [math]::Abs($before[1] - $after[1]))
+    $centre = @([math]::Abs($before[2] - $after[2]), [math]::Abs($before[3] - $after[3]))
+    Check 'the page keeps the same apparent size after the sharper texture arrives' (($jump[0] -le 8) -and ($jump[1] -le 8) -and ($centre[0] -le 4) -and ($centre[1] -le 4)) "before=$($before -join ',') after=$($after -join ',') jump=$($jump -join ',') centre=$($centre -join ',')"
     $c = Pixel $cx $cy
     Check 'the green centre marker is still under the same screen point' (($c.G -gt 180) -and ($c.R -lt 90)) "$($c.R),$($c.G),$($c.B)"
 
@@ -71,6 +75,7 @@ try {
     Check 'page 2 starts at the normal preview size, not the previous page zoom texture' ($null -ne $page2) (Title)
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:NV_RENDER_LONG = $oldLong
     $env:NUVIEWER_SETTINGS = $oldSettings

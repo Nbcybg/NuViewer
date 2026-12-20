@@ -4,12 +4,15 @@
 
 use crate::app::App;
 use crate::chrome::Btn;
+use crate::columns::{Col, GallerySort};
 use crate::keys::{cmd_action, GalleryKeys};
 use crate::model::{Entry, Show, SimFilter};
-use crate::state::ViewMode;
+use crate::search::Scope;
+use crate::state::{ViewCmd, ViewMode};
 use crate::groups::GroupBy;
 use nv_core::folder::SortKey;
 use nv_win::menu::{icon, popup, Entry as Item};
+use nv_win::menubar::{Outcome, Press};
 
 pub use nv_core::quick_edit::QuickOp;
 
@@ -37,10 +40,11 @@ fn cmd_icon(cmd: &Cmd) -> char {
         EditWith(_) => icon::OPEN_WITH,
         ChooseProgram => icon::OPEN_WITH,
         SetUpPrograms => icon::SETTINGS,
-        ShowLocation | OpenFolderInExplorer => icon::FOLDER,
+        ShowLocation | OpenFolderInExplorer | OpenFileFolder => icon::FOLDER,
         Refresh | ClearThumbs => icon::REFRESH,
         Shuffle => icon::SHUFFLE,
         SelectItem | SelectAll | SelectNone | SelectInvert => icon::SELECT,
+        Scope(_) | AdvancedSearch | ClearSearch => icon::FILTER,
         CopyImage | CopyFile | CopyTo => icon::COPY,
         CopyPath => icon::LINK,
         Cut | MoveTo => icon::CUT,
@@ -55,6 +59,7 @@ fn cmd_icon(cmd: &Cmd) -> char {
         MakePdf | MakeContactSheet | MakeSlideshow => icon::PAGE,
         BatchRename | BatchConvert | ConvertVideo | BatchTimes | BatchStrip => icon::SLIDERS,
         Sort(_) | GroupDir(_) => icon::SORT,
+
         GroupBy(_) | GroupCycle | ToggleSequences => icon::LIBRARY,
         Show(_) | RatingFilter(_) | SimFilter(_) => icon::FILTER,
         KeepBest => icon::STAR,
@@ -170,6 +175,14 @@ pub enum Cmd {
     ChooseProgram,
     SetUpPrograms,
     ShowLocation,
+    /// Open the folder of the selected hit (a search lists files from many folders) with the file selected.
+    OpenFileFolder,
+    /// Where the search looks (this folder / with subfolders / the whole computer).
+    Scope(crate::search::Scope),
+    /// The advanced search dialog.
+    AdvancedSearch,
+    /// Leave the search: the box empty, no criteria, the folder back.
+    ClearSearch,
     Refresh,
     Shuffle,
     SelectItem,
@@ -200,7 +213,8 @@ pub enum Cmd {
     ConvertVideo,
     BatchTimes,
     BatchStrip,
-    Sort(SortKey),
+    /// Sort by the shared folder key, or by a details column on top of it (see `GallerySort`).
+    Sort(GallerySort),
     /// Group view: what to group by / in which direction the groups run / the next grouping.
     GroupBy(GroupBy),
     GroupDir(bool),
@@ -210,7 +224,7 @@ pub enum Cmd {
     ToggleHidden,
     ToggleNames,
     RawLook,
-    View(ViewMode),
+    View(crate::state::ViewCmd),
     PinTop,
     PinLeft,
     PinRight,
@@ -299,6 +313,18 @@ impl<'a> Builder<'a> {
     fn sub(&mut self, text: &str, items: Vec<Item>) -> Item {
         Item::sub(text, items)
     }
+}
+
+/// The columns the "Sort by" menu offers after the plain keys: every fact column, in the view's order
+/// (Folder only when the listing is not one folder).
+fn sort_columns(folder_col: bool) -> Vec<Col> {
+    Col::ORDER.into_iter().filter(|c| c.base_key().is_none() && (*c != Col::Folder || folder_col)).collect()
+}
+
+/// The "Columns" menu's lines: every column in the view's order (Folder only when it means something) with
+/// whether it is shown. The name is always shown and not switchable.
+fn column_lines(columns: crate::columns::Columns, folder_col: bool) -> Vec<(Col, bool)> {
+    Col::ORDER.into_iter().filter(|c| *c != Col::Folder || folder_col).map(|c| (c, c == Col::Name || columns.has(c))).collect()
 }
 
 impl App {
@@ -409,7 +435,7 @@ impl App {
         Item::sub("Picks (collections)", items).icon(icon::STAR)
     }
 
-    /// "Similar pictures": off / exact duplicates / similar, plus a note while the hash scan is still running.
+    /// The "Similar pictures": off / exact duplicates / similar, plus a note while the hash scan is still running.
     fn sim_filter_items(&self, b: &mut Builder) -> Vec<Item> {
         let cur = self.listing.sim_filter;
         let scanning = cur.on() && self.hashing();
@@ -429,6 +455,16 @@ impl App {
             items.push(Item::item(u32::MAX, "Scanning…").enabled(false).icon(icon::INFO));
         }
         items
+    }
+
+    /// "Search": where to look (the scope), the advanced dialog and clearing it. In the scope button's menu and in
+    /// the Edit menu, so both are the same list.
+    fn search_items(&self, b: &mut Builder) -> Vec<Item> {
+        let mut v: Vec<Item> = Scope::ALL.iter().map(|&s| b.checked(Cmd::Scope(s), nv_text::tr(s.label()).into_owned(), self.search.scope == s)).collect();
+        v.push(Item::Separator);
+        v.push(b.item(Cmd::AdvancedSearch, nv_text::tr("Advanced search…").into_owned()));
+        v.push(b.item(Cmd::ClearSearch, nv_text::tr("Clear search").into_owned()).enabled(!self.listing.search.is_empty() || !self.search.criteria.is_empty() || self.search.active()));
+        v
     }
 
     /// The right-click menu, in the order the gallery's design asks for.
@@ -456,6 +492,9 @@ impl App {
         let ow = self.open_with_menu(&mut b, &picked);
         menu.push(ow);
         menu.push(b.item(Cmd::ShowLocation, "Show file location\tCtrl+E").enabled(has));
+        if self.listing.is_search() {
+            menu.push(b.item(Cmd::OpenFileFolder, nv_text::tr("Open the file's folder").into_owned()).enabled(has && !many));
+        }
         menu.push(Item::Separator);
         // -- change it
         menu.push(b.item(Cmd::NuEditor, "Edit in NuEditor\tF4").enabled(any_pic && !many));
@@ -477,16 +516,21 @@ impl App {
         let mut convert: Vec<Item> = vec![b.item(Cmd::QuickPng, nv_core::i18n::t("menu.convert_png")).enabled(any_pic), b.item(Cmd::QuickJpeg, nv_core::i18n::t("menu.convert_jpeg")).enabled(any_pic), Item::Separator];
         convert.extend([Preset::JpegHigh, Preset::JpegSmall, Preset::Png, Preset::Webp, Preset::Bmp, Preset::Resize(1920), Preset::Resize(1280), Preset::Resize(800)].iter().map(|&p| b.item(Cmd::Convert(p), p.label())));
         menu.push(Item::sub("Quick convert", convert).icon(icon::CONVERT).enabled(any_pic));
-        menu.push(b.item(Cmd::QuickUpscale, crate::ops::quick_upscale_label()).enabled(any_pic && self.archive.is_none()));
-        menu.push(b.item(Cmd::UpscaleModel, nv_core::i18n::t("menu.upscale_model")).enabled(any_pic && self.archive.is_none()));
+        // Quick upscale and the model upscale are both "make it bigger": one level down keeps the menu short.
+        let upscale = vec![
+            b.item(Cmd::QuickUpscale, crate::ops::quick_upscale_label()).enabled(any_pic && self.archive.is_none()),
+            b.item(Cmd::UpscaleModel, nv_core::i18n::t("menu.upscale_model")).enabled(any_pic && self.archive.is_none()),
+        ];
+        menu.push(Item::sub("Upscale", upscale).icon(icon::ZOOM_IN).enabled(any_pic && self.archive.is_none()));
         let plugins = self.plugins_menu(&mut b, picked.iter().find(|e| !e.is_dir()).copied());
         menu.push(plugins);
         menu.push(Item::Separator);
         // -- clipboard, copy, move
-        menu.push(b.item(Cmd::CopyFile, "Copy file\tCtrl+C").enabled(has));
-        menu.push(b.item(Cmd::Cut, "Cut\tCtrl+X").enabled(has));
-        menu.push(b.item(Cmd::Paste, "Paste\tCtrl+V").enabled(paste_ok && !self.listing.is_collection()));
+        menu.push(b.item(Cmd::Paste, "Paste\tCtrl+V").enabled(paste_ok && !self.listing.is_collection() && !self.listing.is_search()));
         let copy_move = vec![
+            b.item(Cmd::CopyFile, "Copy file\tCtrl+C").enabled(has),
+            b.item(Cmd::Cut, "Cut\tCtrl+X").enabled(has),
+            Item::Separator,
             b.item(Cmd::CopyImage, "Copy picture").enabled(any_pic),
             b.item(Cmd::CopyPath, "Copy path\tCtrl+Shift+C").enabled(has),
             Item::Separator,
@@ -496,7 +540,7 @@ impl App {
         menu.push(Item::sub("Copy & move", copy_move).icon(icon::COPY).enabled(has));
         menu.push(Item::Separator);
         // -- the files
-        menu.push(b.item(Cmd::NewFolder, "New folder\tCtrl+N").enabled(!self.listing.is_collection()));
+        menu.push(b.item(Cmd::NewFolder, "New folder\tCtrl+N").enabled(!self.listing.is_collection() && !self.listing.is_search()));
         menu.push(b.item(Cmd::Rename, "Rename\tF2").enabled(has && !many));
         menu.push(b.item(Cmd::Delete, "Delete\tDel").enabled(has));
         if self.listing.sim_filter.on() {
@@ -530,7 +574,7 @@ impl App {
         let more = vec![
             b.item(Cmd::Print, "Print\tCtrl+P").enabled(any_pic),
             b.item(Cmd::Share, "Share to\u{2026}\tCtrl+Shift+H").enabled(any_file),
-            b.item(Cmd::ExtractFrames, "Extract frames\u{2026}\tCtrl+Shift+F").enabled(any_file),
+            b.item(Cmd::ExtractFrames, "Extract frames\u{2026}\tCtrl+Shift+M").enabled(any_file),
             Item::Separator,
             b.item(Cmd::Compress, nv_text::t("menu.compress")).enabled(has),
             b.item(Cmd::Extract, "Unpack here").enabled(any_archive),
@@ -544,8 +588,7 @@ impl App {
         menu.push(Item::sub("More", more).icon(icon::MORE));
         menu.push(Item::Separator);
         // -- the folder: how it is shown, and the program's settings
-        menu.push(b.item(Cmd::Refresh, "Refresh\tF5"));
-        let mut view: Vec<Item> = ViewMode::ALL.iter().map(|&v| b.checked(Cmd::View(v), v.label(), self.mode == v)).collect();
+        let mut view: Vec<Item> = ViewMode::ALL.iter().map(|&v| b.checked(Cmd::View(ViewCmd::Mode(v)), v.label(), self.mode == v)).collect();
         view.push(Item::Separator);
         view.push(b.item(Cmd::ZoomIn, "Larger thumbnails\tCtrl +"));
         view.push(b.item(Cmd::ZoomOut, "Smaller thumbnails\tCtrl −"));
@@ -554,6 +597,13 @@ impl App {
         view.push(b.checked(Cmd::ToggleFolders, "Folders", self.listing.folders));
         view.push(b.checked(Cmd::ToggleHidden, "Hidden files", self.persist.hidden));
         view.push(b.checked(Cmd::ToggleNames, "File names under thumbnails", self.persist.names));
+        let show: Vec<Item> = Show::ALL_CHOICES.iter().map(|&s| b.checked(Cmd::Show(s), s.label(), self.listing.show == s)).collect();
+        view.push(Item::Separator);
+        view.push(b.sub("Show only", show).icon(icon::FILTER));
+        let cols = self.columns_menu(&mut b);
+        view.push(b.sub("Columns", cols).icon(icon::VIEW));
+        view.push(Item::Separator);
+        view.push(b.item(Cmd::Refresh, "Refresh\tF5"));
         menu.push(b.sub("View", view).icon(icon::VIEW));
         let mut sort = self.sort_items(&mut b);
         sort.push(Item::Separator);
@@ -564,8 +614,6 @@ impl App {
         group.push(b.checked(Cmd::ToggleSequences, "Group image sequences\tCtrl+G", self.settings.sequences));
         group.push(b.checked(Cmd::TogglePairs, "Group RAW + JPG pairs\tCtrl+Shift+G", self.settings.pair_group));
         menu.push(b.sub("Group by", group).icon(icon::LIBRARY));
-        let show: Vec<Item> = Show::ALL_CHOICES.iter().map(|&s| b.checked(Cmd::Show(s), s.label(), self.listing.show == s)).collect();
-        menu.push(b.sub("Show only", show).icon(icon::FILTER));
         menu.push(b.item(Cmd::Settings, "Settings…"));
         if let Some(id) = popup(self.hwnd, x, y, &menu) {
             if let Some(cmd) = b.cmds.get(id as usize - 1).cloned() {
@@ -578,10 +626,8 @@ impl App {
 
     /// A left press: on a label it opens that menu; elsewhere it lets go of a keyboard-opened bar. True if the press was the bar's.
     pub fn menubar_press(&mut self, x: i32, y: i32) -> bool {
-        let bar_h = self.menubar.height(self.dpi);
-        if self.menubar.visible() && (y as f32) < bar_h {
-            if let Some(n) = self.menubar.nav_hit(x as f32, y as f32, self.dpi) {
-                self.menubar.close();
+        match self.menubar.press(x, y, self.dpi) {
+            Press::Nav(n) => {
                 match n {
                     // "<": the program before this one is the viewer: the picked picture opens there; a folder goes up one level.
                     nv_win::menubar::Nav::Back => {
@@ -595,22 +641,22 @@ impl App {
                     nv_win::menubar::Nav::Close => self.exit(),
                 }
                 nv_win::invalidate(self.hwnd);
-                return true;
+                true
             }
-            match self.menubar.hit(x as f32, y as f32) {
-                Some(i) => self.open_menubar_menu(i),
-                None => {
-                    self.menubar.close();
-                    nv_win::invalidate(self.hwnd);
-                }
+            Press::Title(i) => {
+                self.open_menubar_menu(i);
+                true
             }
-            return true;
+            Press::Strip => {
+                nv_win::invalidate(self.hwnd);
+                true
+            }
+            Press::LetGo => {
+                nv_win::invalidate(self.hwnd);
+                false
+            }
+            Press::Off => false,
         }
-        if self.menubar.keyboard() {
-            self.menubar.close();
-            nv_win::invalidate(self.hwnd);
-        }
-        false
     }
 
     /// A key: Alt+letter opens a menu; while the bar has the keyboard its arrows / Enter / Esc are its own. True if used.
@@ -636,25 +682,72 @@ impl App {
         false
     }
 
-    pub fn open_menubar_menu(&mut self, i: usize) {
-        let mut b = Builder::new(&self.keys);
-        let menu = self.bar_menu(i, &mut b);
-        nv_win::invalidate(self.hwnd);
-        let picked = self.menubar.run(self.hwnd, i, &menu);
-        nv_win::invalidate(self.hwnd);
-        if let Some(id) = picked {
-            if let Some(cmd) = b.cmds.get(id as usize - 1).cloned() {
-                self.run_cmd(cmd);
+    pub fn open_menubar_menu(&mut self, mut i: usize) {
+        loop {
+            self.menubar.mark_open(i);
+            // An invalidate is not served while this handler is busy: draw the frame with the open title now.
+            self.draw();
+            // A fresh builder each round: the id picked belongs to the menu it came from.
+            let mut b = Builder::new(&self.keys);
+            let menu = self.bar_menu(i, &mut b);
+            match self.menubar.run(self.hwnd, i, &menu) {
+                // The pointer moved onto another title: show that menu at once.
+                Outcome::Switch(j) => i = j,
+                Outcome::Picked(id) => {
+                    if let Some(cmd) = b.cmds.get(id as usize - 1).cloned() {
+                        self.run_cmd(cmd);
+                    }
+                    break;
+                }
+                Outcome::Closed => break,
             }
         }
+        nv_win::invalidate(self.hwnd);
     }
 
     fn sort_items(&self, b: &mut Builder) -> Vec<Item> {
         let o = self.listing.order;
-        let mut v: Vec<Item> = SortKey::ALL.iter().map(|&k| b.checked(Cmd::Sort(k), k.label().to_string(), o.shuffle.is_none() && o.key == k)).collect();
+        let mut v: Vec<Item> = SortKey::ALL.iter().map(|&k| b.checked(Cmd::Sort(GallerySort::Key(k)), k.label().to_string(), o.shuffle.is_none() && o.key == k && self.listing.fact_sort.is_none())).collect();
+        v.push(Item::Separator);
+        v.extend(self.fact_sort_items(b));
         v.push(Item::Separator);
         v.push(b.checked(Cmd::Shuffle, "Shuffle\tCtrl+R", o.shuffle.is_some()));
         v
+    }
+
+    /// The "Sort by" lines of the details columns that are not plain folder keys (Folder only where it shows).
+    fn fact_sort_items(&self, b: &mut Builder) -> Vec<Item> {
+        sort_columns(self.folder_column())
+            .into_iter()
+            .map(|c| b.checked(Cmd::Sort(GallerySort::Column(c)), c.label().to_string(), self.listing.fact_sort == Some(c) && self.listing.order.shuffle.is_none()))
+            .collect()
+    }
+
+    /// The "Columns" list: a check per column (the name always on), then all / the default ones.
+    fn columns_menu(&self, b: &mut Builder) -> Vec<Item> {
+        let mut v: Vec<Item> = Vec::new();
+        for (c, on) in column_lines(self.persist.columns, self.folder_column()) {
+            if c == Col::Name {
+                v.push(Item::checked(u32::MAX, c.label(), true).enabled(false).icon(icon::VIEW));
+            } else {
+                v.push(b.checked(Cmd::View(crate::state::ViewCmd::Column(c)), c.label(), on));
+            }
+        }
+        v.push(Item::Separator);
+        v.push(b.item(Cmd::View(ViewCmd::AllColumns), "All columns"));
+        v.push(b.item(Cmd::View(ViewCmd::DefaultColumns), "Default columns"));
+        v
+    }
+
+    /// The menu of the details header (a right click on it): which columns are shown.
+    pub fn header_columns_menu(&mut self, x: i32, y: i32) {
+        let mut b = Builder::new(&self.keys);
+        let menu = self.columns_menu(&mut b);
+        if let Some(id) = popup(self.hwnd, x, y, &menu) {
+            if let Some(cmd) = b.cmds.get(id as usize - 1).cloned() {
+                self.run_cmd(cmd);
+            }
+        }
     }
 
     /// The "Group by" choices: none / type / app / name / date / size, then ascending or descending.
@@ -699,17 +792,20 @@ impl App {
                 with.push(b.item(Cmd::SetUpPrograms, "Set up the list…"));
                 m.push(Item::Submenu { text: "Edit with…".into(), items: with, enabled: any_file, icon: icon::EDIT });
                 m.push(b.item(Cmd::ShowLocation, "Show file location\tCtrl+E").enabled(has));
+                if self.listing.is_search() {
+                    m.push(b.item(Cmd::OpenFileFolder, nv_text::tr("Open the file's folder").into_owned()).enabled(has && !many));
+                }
                 let rate = self.rate_menu(b, any_pic);
                 m.push(rate);
                 let picks = self.collections_menu(b);
                 m.push(picks);
                 m.push(Item::Separator);
-                m.push(b.item(Cmd::NewFolder, "New folder\tCtrl+N").enabled(!self.listing.is_collection()));
+                m.push(b.item(Cmd::NewFolder, "New folder\tCtrl+N").enabled(!self.listing.is_collection() && !self.listing.is_search()));
                 m.push(b.item(Cmd::Rename, "Rename\tF2").enabled(has && !many));
                 m.push(b.item(Cmd::Delete, "Delete\tDel").enabled(has));
                 m.push(b.item(Cmd::Print, "Print\tCtrl+P").enabled(any_pic));
                 m.push(b.item(Cmd::Share, "Share to\u{2026}\tCtrl+Shift+H").enabled(any_file));
-                m.push(b.item(Cmd::ExtractFrames, "Extract frames\u{2026}\tCtrl+Shift+F").enabled(any_file));
+                m.push(b.item(Cmd::ExtractFrames, "Extract frames\u{2026}\tCtrl+Shift+M").enabled(any_file));
                 m.push(b.item(Cmd::Properties, "Properties"));
                 m.push(Item::Separator);
                 m.push(b.item(Cmd::Settings, "Settings…"));
@@ -722,17 +818,19 @@ impl App {
                 m.push(b.item(Cmd::CopyFile, "Copy file\tCtrl+C").enabled(has));
                 m.push(b.item(Cmd::CopyImage, "Copy picture").enabled(any_pic));
                 m.push(b.item(Cmd::CopyPath, "Copy path\tCtrl+Shift+C").enabled(has));
-                m.push(b.item(Cmd::Paste, "Paste\tCtrl+V").enabled(paste_ok && !self.listing.is_collection()));
+                m.push(b.item(Cmd::Paste, "Paste\tCtrl+V").enabled(paste_ok && !self.listing.is_collection() && !self.listing.is_search()));
                 m.push(Item::Separator);
                 m.push(b.item(Cmd::CopyTo, "Copy to…\tF7").enabled(has));
                 m.push(b.item(Cmd::MoveTo, "Move to…\tF6").enabled(has));
                 m.push(Item::Separator);
                 let select = vec![b.item(Cmd::SelectItem, "Item (toggle)").enabled(has), b.item(Cmd::SelectAll, "All\tCtrl+A"), b.item(Cmd::SelectNone, "None\tEsc"), b.item(Cmd::SelectInvert, "Invert")];
                 m.push(b.sub("Select", select));
+                let search = self.search_items(b);
+                m.push(b.sub("Search", search));
             }
             2 => {
                 for v in ViewMode::ALL {
-                    m.push(b.checked(Cmd::View(v), v.label(), self.mode == v));
+                    m.push(b.checked(Cmd::View(ViewCmd::Mode(v)), v.label(), self.mode == v));
                 }
                 m.push(Item::Separator);
                 m.push(b.item(Cmd::ZoomIn, "Larger thumbnails (fewer columns)\tCtrl +"));
@@ -743,6 +841,8 @@ impl App {
                 m.push(b.sub("Sort by", sort));
                 let group = self.group_items(b);
                 m.push(b.sub("Group by", group));
+                let cols = self.columns_menu(b);
+                m.push(b.sub("Columns", cols));
                 let show: Vec<Item> = Show::ALL_CHOICES.iter().map(|&s| b.checked(Cmd::Show(s), s.label(), self.listing.show == s)).collect();
                 m.push(b.sub("Show only", show));
                 let rf = self.rating_filter_items(b);
@@ -781,7 +881,7 @@ impl App {
                 let quick: Vec<Item> = [QuickOp::RotateLeft, QuickOp::RotateRight, QuickOp::FlipH, QuickOp::FlipV].iter().map(|&q| b.item(Cmd::Quick(q), q.label())).collect();
                 m.push(Item::Submenu { text: "Quick edit".into(), items: quick, enabled: all_rewritable, icon: icon::ROTATE });
                 m.push(Item::Separator);
-                m.push(b.item(Cmd::Importer, "Import photos… (NuImporter, mock-up)"));
+                m.push(b.item(Cmd::Importer, "Import photos… (NuImporter)"));
                 m.push(b.checked(Cmd::PickColour, "Pick a colour from the preview\tK", self.pick.on));
                 m.push(b.checked(Cmd::Palette, "Palette of the preview picture\tCtrl+K", self.pick.palette_on));
                 m.push(Item::Separator);
@@ -804,8 +904,11 @@ impl App {
             Btn::Sort => {
                 let o = self.listing.order;
                 for k in SortKey::ALL {
-                    menu.push(b.checked(Cmd::Sort(k), format!("{}{}", k.label(), if o.shuffle.is_none() && o.key == k { if o.descending { "  (descending — click again for ascending)" } else { "  (ascending — click again to reverse)" } } else { "" }), o.shuffle.is_none() && o.key == k));
+                    menu.push(b.checked(Cmd::Sort(GallerySort::Key(k)), format!("{}{}", k.label(), if o.shuffle.is_none() && o.key == k && self.listing.fact_sort.is_none() { if o.descending { "  (descending — click again for ascending)" } else { "  (ascending — click again to reverse)" } } else { "" }), o.shuffle.is_none() && o.key == k && self.listing.fact_sort.is_none()));
                 }
+                menu.push(Item::Separator);
+                let facts = self.fact_sort_items(&mut b);
+                menu.extend(facts);
                 menu.push(Item::Separator);
                 menu.push(b.checked(Cmd::Shuffle, "Shuffle\tCtrl+R", o.shuffle.is_some()));
                 menu.push(Item::Separator);
@@ -824,6 +927,9 @@ impl App {
                 menu.push(b.checked(Cmd::ToggleFolders, "Folders", self.listing.folders));
                 menu.push(b.checked(Cmd::ToggleHidden, "Hidden files", self.persist.hidden));
             }
+            Btn::Scope => {
+                menu = self.search_items(&mut b);
+            }
             Btn::Tools => {
                 let batch = vec![
                     b.item(Cmd::BatchRename, "Rename…"),
@@ -838,8 +944,10 @@ impl App {
                 menu.push(b.checked(Cmd::TogglePairs, "Group RAW + JPG pairs\tCtrl+Shift+G", self.settings.pair_group));
                 menu.push(Item::Separator);
                 for m in ViewMode::ALL {
-                    menu.push(b.checked(Cmd::View(m), m.label(), self.mode == m));
+                    menu.push(b.checked(Cmd::View(ViewCmd::Mode(m)), m.label(), self.mode == m));
                 }
+                let cols = self.columns_menu(&mut b);
+                menu.push(b.sub("Columns", cols));
                 menu.push(b.checked(Cmd::ToggleNames, "File names under thumbnails", self.persist.names));
                 menu.push(Item::Separator);
                 menu.push(b.checked(Cmd::PinTop, "Keep the toolbar open\tCtrl+T", self.panels.pin_top));
@@ -850,7 +958,7 @@ impl App {
                 menu.push(Item::Separator);
                 menu.push(b.item(Cmd::OpenFolderInExplorer, "Open this folder in Explorer"));
                 menu.push(b.item(Cmd::ClearThumbs, "Rebuild thumbnails of this folder"));
-                menu.push(b.item(Cmd::Importer, "Import photos… (NuImporter, mock-up)"));
+                menu.push(b.item(Cmd::Importer, "Import photos… (NuImporter)"));
                 menu.push(b.checked(Cmd::PickColour, "Pick a colour from the preview\tK", self.pick.on));
                 menu.push(b.checked(Cmd::Palette, "Palette of the preview picture\tCtrl+K", self.pick.palette_on));
                 menu.push(b.item(Cmd::ViewerSettings, "NuViewer settings…"));
@@ -875,7 +983,15 @@ impl App {
             Cmd::ChooseProgram => self.edit_with(None),
             Cmd::SetUpPrograms => self.launch_viewer_settings(),
             Cmd::ShowLocation => self.show_location(),
-            Cmd::Refresh => self.refresh(Vec::new()),
+            Cmd::OpenFileFolder => {
+                if let Some(p) = self.sel.entries(&self.listing).first().map(|e| e.path.clone()) {
+                    self.show_path(&p);
+                }
+            }
+            Cmd::Scope(s) => self.choose_scope(s),
+            Cmd::AdvancedSearch => self.advanced_search(),
+            Cmd::ClearSearch => self.clear_search(),
+            Cmd::Refresh => self.refresh_all(),
             Cmd::Shuffle => self.toggle_shuffle(),
             Cmd::SelectItem => {
                 if let Some(c) = self.sel.cursor {
@@ -923,7 +1039,8 @@ impl App {
             Cmd::ConvertVideo => self.batch_convert_video(None),
             Cmd::BatchTimes => self.batch_times(),
             Cmd::BatchStrip => self.batch_strip(),
-            Cmd::Sort(k) => self.set_sort(k),
+            Cmd::Sort(s) => self.sort_by(s),
+            Cmd::View(v) => self.run_view(v),
             Cmd::GroupBy(k) => self.set_group(k),
             Cmd::GroupDir(d) => self.set_group_dir(d),
             Cmd::GroupCycle => self.cycle_group(),
@@ -935,7 +1052,8 @@ impl App {
             }
             Cmd::ToggleHidden => {
                 self.persist.hidden = !self.persist.hidden;
-                self.refresh(Vec::new());
+                // A search counted with the old choice: it runs again (a folder is just read again).
+                self.refresh_all();
                 self.save_state();
             }
             Cmd::RawLook => self.toggle_raw_look(),
@@ -946,7 +1064,7 @@ impl App {
                 nv_win::invalidate(self.hwnd);
                 self.save_state();
             }
-            Cmd::View(m) => self.set_mode(m),
+
             Cmd::PinTop => {
                 self.panels.pin_top = !self.panels.pin_top;
                 self.panels_changed();
@@ -963,17 +1081,14 @@ impl App {
             Cmd::Borderless => crate::draw::toggle_borderless(self),
             Cmd::PickColour => self.toggle_pick(),
             Cmd::Palette => self.toggle_palette(),
-            Cmd::Help => {
-                self.help = !self.help;
-                nv_win::invalidate(self.hwnd);
-            }
+            Cmd::Help => self.toggle_help(),
             Cmd::OpenWithApp(id) => self.open_with_app(&id),
             Cmd::OpenWithChoose => self.open_with_choose(),
             Cmd::Properties => self.show_properties(),
             Cmd::Settings => self.launch_viewer_settings(),
             Cmd::OpenFolderInExplorer => {
                 let dir = self.real_dir().unwrap_or_else(|| self.listing.dir.clone());
-                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                nv_win::shell::open_folder(&dir);
             }
             Cmd::ClearThumbs => self.rebuild_thumbs(),
             Cmd::ViewerSettings => self.launch_viewer_settings(),
@@ -990,7 +1105,8 @@ impl App {
             Cmd::PluginsFolder => {
                 let dir = nv_core::plugins::plugins_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                nv_win::shell::open_url(&dir.display().to_string());
+                // A folder, not a web address: open_url would do nothing with it.
+                nv_win::shell::open_folder(&dir);
             }
             Cmd::PluginsReload => {
                 let l = nv_core::plugins::load(self.settings.plugins);
@@ -1030,6 +1146,33 @@ mod tests {
             _ => panic!("ids must start at 1 and count up (0 means 'dismissed')"),
         }
         assert!(matches!(b.cmds[0], Cmd::Open) && matches!(b.cmds[1], Cmd::Shuffle));
+    }
+
+    #[test]
+    fn the_column_menus_follow_the_view_and_each_id_keeps_its_column() {
+        let lines = column_lines(crate::columns::Columns::all(), true);
+        let ids: Vec<&str> = lines.iter().map(|(c, _)| c.id()).collect();
+        assert_eq!(ids, ["name", "folder", "type", "size", "modified", "dimensions", "length", "fps", "frames", "codec", "rating", "tags"]);
+        let mut b = Builder::default();
+        for (c, on) in &lines {
+            if *c == Col::Name {
+                continue; // the name line has no command: it cannot be switched off
+            }
+            match b.checked(Cmd::View(crate::state::ViewCmd::Column(*c)), c.label(), *on) {
+                Item::Item { id, .. } => match b.cmds.get(id as usize - 1) {
+                    // The menu hands back only the id: it must lead to the column the line was drawn for.
+                    Some(Cmd::View(crate::state::ViewCmd::Column(k))) => assert_eq!(*k, *c, "id {id}"),
+                    _ => panic!("id {id} does not lead to {}", c.id()),
+                },
+                _ => panic!("a column is a check line"),
+            }
+        }
+        // The sort menu follows the same order, and a plain folder is not offered there or in the column menu.
+        let sorted = sort_columns(true);
+        assert_eq!(sorted, [Col::Folder, Col::Dimensions, Col::Length, Col::Fps, Col::Frames, Col::Codec, Col::Rating, Col::Tags]);
+        assert_eq!(sort_columns(false), &sorted[1..]);
+        let plain = column_lines(crate::columns::Columns::none(), false);
+        assert!(plain.iter().all(|(c, on)| *c != Col::Folder && (*c != Col::Name || *on)), "the name stays on, Folder is not offered");
     }
 
     #[test]

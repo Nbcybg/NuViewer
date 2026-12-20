@@ -41,12 +41,13 @@ function Panel-Info {
     $t = Title
     if ($t -notmatch 'LAYERS panel=([\d,]+) list=([\d,]+) row_h=([\d.]+) rows=(\d+) shown=(\d+) state=(\w+(?:\(.*?\))?) hover=(None|Some\(\d+\)) applied=(\w+)') { return $null }
     $l = $Matches[2].Split(',') | ForEach-Object { [double]$_ }
-    [pscustomobject]@{ Panel = $Matches[1].Split(',') | ForEach-Object { [double]$_ }; List = $l; RowH = [double]$Matches[3]; Rows = [int]$Matches[4]; Shown = [int]$Matches[5]; State = $Matches[6]; Hover = $Matches[7]; Applied = $Matches[8]; D = [double]$Matches[3] / 26.0 }
+    [pscustomobject]@{ Panel = $Matches[1].Split(',') | ForEach-Object { [double]$_ }; List = $l; RowH = [double]$Matches[3]; Rows = [int]$Matches[4]; Shown = [int]$Matches[5]; State = $Matches[6]; Hover = $Matches[7]; Applied = $Matches[8]; D = [double]$Matches[3] / 30.0 }
 }
 function Row-Y($pi, [int]$slot) { [int]($pi.List[1] + $slot * $pi.RowH + $pi.RowH / 2) }
 function Eye-X($pi) { [int]($pi.List[0] + 28 * $pi.D) }
 function Name-X($pi) { [int]($pi.List[0] + 80 * $pi.D) }
-function Slider-X($pi, [double]$frac) { $r = $pi.Panel[2] - 10 * $pi.D - 4 * $pi.D; $l = $r - 88 * $pi.D; [int]($l + ($r - $l) * $frac) }
+# The slider of a row: 80 px of track then an 8 px gap before the opacity box, at the list's right edge (layers_ui.rs row geometry).
+function Slider-X($pi, [double]$frac) { $r = $pi.List[2] - 60 * $pi.D; $l = $r - 72 * $pi.D; [int]($l + ($r - $l) * $frac) }
 function Shot([string]$name) { if ($Shots) { $b = Grab; $b.Save((Join-Path $Shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose() } }
 # Colour at a picture point: the picture is fitted into the client area; read it back from the window.
 function Client-Size { $r = New-Object In+RECT; [void][In]::GetWindowRect($script:win, [ref]$r); @(($r.R - $r.L), ($r.B - $r.T)) }
@@ -128,15 +129,14 @@ Start-Sleep -Milliseconds 800
 $only = Panel-Info
 Check 'right click: only the background is drawn' ($only.Shown -eq 1) "shown=$($only.Shown)"
 
-# Reset (4th button) and Save (3rd? order: All on, All off, Reset, Save).
-$bw = ($pi.Panel[2] - $pi.Panel[0] - 20 * $pi.D - 18 * $pi.D) / 4
-$by = [int]($pi.Panel[1] + 68 * $pi.D + 8 * $pi.D + 13 * $pi.D)
-function Button-X([int]$i) { [int]($pi.Panel[0] + 10 * $pi.D + $i * ($bw + 6 * $pi.D) + $bw / 2) }
-Click (Button-X 2) $by
+# Reset (the square button at the panel's right) and Save (the wide button at the foot).
+$by = [int]($pi.Panel[1] + 48 * $pi.D + 28 * $pi.D + 8 * $pi.D + 16 * $pi.D)
+function Reset-X($pi) { [int]($pi.Panel[2] - 12 * $pi.D - 16 * $pi.D) }
+Click (Reset-X $pi) $by
 $null = Wait-Until { $p = Panel-Info; if ($p -and $p.Shown -eq 3) { $p } } 4000
 Check 'Reset: all three layers are back' ((Panel-Info).Shown -eq 3)
 
-Click (Button-X 3) $by
+Click ([int](($pi.Panel[0] + $pi.Panel[2]) / 2)) ([int]($pi.Panel[3] - 44 * $pi.D + 16 * $pi.D))
 Start-Sleep -Milliseconds 1500
 $saved = Get-ChildItem $work -Filter '*.png' | Where-Object { $_.Name -notlike 'data*' } | Select-Object -First 1
 Check 'Save writes a PNG next to the file' ($null -ne $saved)
@@ -146,7 +146,7 @@ if ($saved) {
     Check 'the transparent part stays transparent in the PNG' ($bmp.GetPixel(380, 20).A -eq 0) "alpha $($bmp.GetPixel(380, 20).A)"
     Check 'and the layers are in it' (($bmp.GetPixel(100, 150).G -gt 200) -and ($bmp.GetPixel(300, 150).B -gt 200))
     $bmp.Dispose()
-}
+} else { Check 'the saved picture is the canvas size' $false 'did not run: $saved' }
 
 # Esc closes the panel, and the file's own picture is read again.
 Key 0x1B
@@ -154,6 +154,7 @@ Start-Sleep -Milliseconds 800
 $t = Title
 Check 'Esc closes the panel' ($t -notmatch 'LAYERS')
 Close-Viewer
+Stop-Started
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 if ($script:fail -gt 0) { exit 1 }

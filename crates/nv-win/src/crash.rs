@@ -31,7 +31,10 @@ pub fn write_report(path: &Path, text: &str) {
 pub(crate) fn fatal(hwnd: windows::Win32::Foundation::HWND) {
     use windows::core::{w, PCWSTR};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, PostQuitMessage, MB_ICONERROR, MB_OK};
-    let text = format!("NuViewer hit an internal error [NV-6002] and has to close.\n\nDetails were saved to:\n{}", log_path().display());
+    // The external path: in a package the log is in the package's LocalCache, and the user (and Explorer) would
+    // look in the real %LOCALAPPDATA% in vain. `external_path` uses plain Win32 calls, so it is safe here.
+    let shown = crate::package::external_path(&log_path());
+    let text = format!("NuViewer hit an internal error [NV-6002] and has to close.\n\nDetails were saved to:\n{}", shown.display());
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         MessageBoxW(Some(hwnd), PCWSTR(wide.as_ptr()), w!("NuViewer"), MB_OK | MB_ICONERROR);

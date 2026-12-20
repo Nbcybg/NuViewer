@@ -440,9 +440,12 @@ fn tray_menu(hwnd: HWND) {
         let raw = wide(&nv_text::tr("RAW: camera look (not sensor data)"));
         let settings = wide(&nv_text::tr("Settings..."));
         let quit = wide(&nv_text::tr("Quit NuQuick"));
-        let winusb = wide(&nv_text::tr("Install WinUSB driver..."));
-        let _ = AppendMenuW(menu, MF_STRING, ID_WINUSB, PCWSTR(winusb.as_ptr()));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        if !nv_win::package::is_packaged() {
+            // Zadig may be neither carried nor downloaded in the Store version (Store policy 10.1.5 / 10.2.4): no menu entry.
+            let winusb = wide(&nv_text::tr("Install WinUSB driver..."));
+            let _ = AppendMenuW(menu, MF_STRING, ID_WINUSB, PCWSTR(winusb.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, if paused { MF_CHECKED | MF_STRING } else { MF_STRING }, ID_PAUSE, PCWSTR(pause.as_ptr()));
         let _ = AppendMenuW(menu, if startup_enabled() { MF_CHECKED | MF_STRING } else { MF_STRING }, ID_STARTUP, PCWSTR(startup.as_ptr()));
         let camera = nv_core::settings::Settings::load().raw_mode.is_camera_look();
@@ -465,7 +468,14 @@ fn tray_menu(hwnd: HWND) {
                     foreground_changed(GetForegroundWindow());
                 }
             }
-            ID_STARTUP => set_startup(!startup_enabled()),
+            ID_STARTUP => {
+                if nv_win::quick::startup_locked() {
+                    // Windows keeps it off (the user turned it off there, or a policy): only that page can change it.
+                    nv_win::quick::open_startup_apps();
+                } else {
+                    set_startup(!startup_enabled());
+                }
+            }
             ID_RAW_LOOK => {
                 nv_core::settings::Settings::flip_raw_look_on_disk();
                 apply_raw_look();
@@ -605,7 +615,9 @@ fn run_agent() -> i32 {
         // Tests look only inside their own folder (NUQUICK_TEST_DIR), never at what the user has selected.
         lookup::start(hwnd.0 as isize, std::env::var_os("NUQUICK_TEST_DIR").map(PathBuf::from));
         view::start_worker(hwnd);
-        tray_add(hwnd, !std::env::args().any(|a| a == "--silent"));
+        // A start by the package's startup task carries no command line at all: it must be as quiet as --silent.
+        let silent = std::env::args().any(|a| a == "--silent") || nv_win::package::started_by_startup_task();
+        tray_add(hwnd, !silent);
         // Screenshots from anywhere: Ctrl+Print Screen = a region, Ctrl+Alt+Print Screen = the whole screen. Registered hot keys cost
         // nothing while idle (no hook); if another program already owns the key, the registration simply fails.
         if !test && nv_core::settings::Settings::load().more.screenshot_keys {

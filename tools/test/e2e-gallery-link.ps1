@@ -44,6 +44,12 @@ if ($vp) {
     Start-Sleep -Milliseconds 900
     Write-Host ("gallery: " + (GT))
     Check 'gallery selected the last picture seen' ((GT) -like "*selected: $seen*") ("want $seen; " + (GT))
+} else {
+    # A missing viewer window is a FAIL for every check the block would have made, not one check less.
+    Check 'viewer shows the selected picture' $false 'no viewer window'
+    Check 'viewer moved on' $false 'no viewer window'
+    Check 'Esc closes the viewer' $false 'no viewer window'
+    Check 'gallery selected the last picture seen' $false 'no viewer window'
 }
 # G in a standalone viewer starts the gallery on that folder (the gallery is already running: it is told)
 $vp2 = Start-Process $v -ArgumentList @("`"$root\pic03.png`"", '--new-window') -PassThru
@@ -93,11 +99,12 @@ Click 640 330; Key 0x20 100
 $vp3 = Wait-Until { Get-Process nuviewer -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t2 -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1 } 12000
 Check 'a viewer is open again' ($null -ne $vp3)
 [void][In]::PostMessage($gw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE on the gallery window
-if ($vp3) { $vgone = Wait-Until { $vp3.Refresh(); $vp3.HasExited } 6000; Check 'closing the gallery closes the viewer' ($vgone -eq $true) }
+if ($vp3) { $vgone = Wait-Until { $vp3.Refresh(); $vp3.HasExited } 6000; Check 'closing the gallery closes the viewer' ($vgone -eq $true) } else { Check 'closing the gallery closes the viewer' $false 'no viewer window' }
 $ggone = Wait-Until { $gp.Refresh(); $gp.HasExited } 4000
 Check 'the gallery is gone' ($ggone -eq $true)
 Start-Sleep -Milliseconds 1800
 Check 'nothing is started again' (-not (Get-Process nugallery, nuviewer -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t2 -and -not $_.HasExited -and $_.Id -ne $vp3.Id }))
 # And the other way round: a viewer closed with the gallery already gone ends the program.
-Get-Process nugallery, nuviewer -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t0 } | Stop-Process -Force
+Stop-Started -Folder $Dir
 Write-Host "pass=$script:pass fail=$script:fail"
+if ($script:fail) { exit 1 }

@@ -43,6 +43,8 @@ pub struct Probed {
     pub fps: f32,
     pub has_video: bool,
     pub has_audio: bool,
+    /// Short name of the codec ("H.264", "AAC", ...): the video stream's, or the audio one's when there is no video.
+    pub codec: Option<String>,
 }
 
 /// What is in the file, without decoding any of it.
@@ -58,11 +60,68 @@ pub fn probe(path: &Path) -> Result<Probed, String> {
             .map(|t| t / TICKS_PER_MS as u64)
             .unwrap_or(0);
         let v = r.GetNativeMediaType(VIDEO, 0).ok();
-        let has_audio = r.GetNativeMediaType(AUDIO, 0).is_ok();
+        let a = r.GetNativeMediaType(AUDIO, 0).ok();
+        let has_audio = a.is_some();
         let (width, height) = v.as_ref().and_then(|t| t.GetUINT64(&MF_MT_FRAME_SIZE).ok()).map(unpack).unwrap_or((0, 0));
+        // A phone video turned on its side carries the rotation in its header: its size as shown is the other way round.
+        let turned = v.as_ref().and_then(|t| t.GetUINT32(&MF_MT_VIDEO_ROTATION).ok()).is_some_and(|d| d % 180 == 90);
+        let (width, height) = if turned { (height, width) } else { (width, height) };
         let fps = v.as_ref().and_then(|t| t.GetUINT64(&MF_MT_FRAME_RATE).ok()).map(unpack).filter(|(_, d)| *d > 0).map(|(n, d)| n as f32 / d as f32).unwrap_or(0.0);
-        Ok(Probed { duration_ms, width, height, fps, has_video: v.is_some() && width > 0, has_audio })
+        let codec = v.as_ref().and_then(|t| t.GetGUID(&MF_MT_SUBTYPE).ok()).or_else(|| a.as_ref().and_then(|t| t.GetGUID(&MF_MT_SUBTYPE).ok())).and_then(|g| codec_name(&g));
+        Ok(Probed { duration_ms, width, height, fps, has_video: v.is_some() && width > 0, has_audio, codec })
     }
+}
+
+/// The short name people know for a media subtype: "H.264", "HEVC", "AAC", "MP3", ... A subtype that is not in the table
+/// keeps its FOURCC letters ("XYZ0") when they are printable, else has no name.
+pub fn codec_name(subtype: &GUID) -> Option<String> {
+    let f = subtype.data1.to_le_bytes();
+    let known = match &f {
+        b"H264" => "H.264",
+        b"HEVC" | b"H265" => "HEVC",
+        b"AV01" => "AV1",
+        b"VP80" => "VP8",
+        b"VP90" => "VP9",
+        b"MP4V" => "MPEG-4",
+        b"MPG1" | b"mpg1" => "MPEG-1",
+        b"WMV1" | b"WMV2" | b"WMV3" => "WMV",
+        b"WVC1" => "VC-1",
+        b"MJPG" => "MJPEG",
+        b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "ProRes",
+        b"dvsd" | b"DVSD" | b"dv25" | b"dv50" | b"dvc " => "DV",
+        _ => {
+            if *subtype == MFVideoFormat_MPEG2 {
+                "MPEG-2"
+            } else if *subtype == MFAudioFormat_AAC {
+                "AAC"
+            } else if *subtype == MFAudioFormat_MP3 {
+                "MP3"
+            } else if *subtype == MFAudioFormat_FLAC {
+                "FLAC"
+            } else if *subtype == MFAudioFormat_Opus {
+                "Opus"
+            } else if *subtype == MFAudioFormat_Vorbis {
+                "Vorbis"
+            } else if *subtype == MFAudioFormat_Dolby_AC3 {
+                "AC-3"
+            } else if *subtype == MFAudioFormat_WMAudioV8 || *subtype == MFAudioFormat_WMAudioV9 {
+                "WMA"
+            } else if *subtype == MFAudioFormat_PCM {
+                "PCM"
+            } else if *subtype == MFAudioFormat_DTS {
+                "DTS"
+            } else if *subtype == MFAudioFormat_ALAC {
+                "ALAC"
+            } else if *subtype == MFVideoFormat_H264_ES {
+                "H.264" // H.264 in a transport stream: its own subtype, no FOURCC to read
+            } else if *subtype == MFVideoFormat_HEVC_ES {
+                "HEVC"
+            } else {
+                return f.iter().all(|b| b.is_ascii_graphic()).then(|| String::from_utf8_lossy(&f).into_owned());
+            }
+        }
+    };
+    Some(known.to_string())
 }
 
 fn select_only(r: &IMFSourceReader, stream: u32) -> Result<(), String> {
@@ -392,4 +451,28 @@ pub fn audio_peaks(path: &Path, cols: usize) -> Result<Vec<Vec<(f32, f32)>>, Str
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fourcc(s: &[u8; 4]) -> GUID {
+        GUID { data1: u32::from_le_bytes(*s), data2: 0, data3: 0x0010, data4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71] }
+    }
+
+    #[test]
+    fn codec_names_are_the_ones_people_know() {
+        for (f, want) in [(b"H264", "H.264"), (b"HEVC", "HEVC"), (b"H265", "HEVC"), (b"AV01", "AV1"), (b"VP80", "VP8"), (b"VP90", "VP9"), (b"MP4V", "MPEG-4"), (b"WMV3", "WMV"), (b"WVC1", "VC-1"), (b"MJPG", "MJPEG"), (b"apcn", "ProRes"), (b"dvsd", "DV")] {
+            assert_eq!(codec_name(&fourcc(f)).as_deref(), Some(want), "{f:?}");
+        }
+        assert_eq!(codec_name(&MFVideoFormat_MPEG2).as_deref(), Some("MPEG-2"));
+        assert_eq!(codec_name(&MFVideoFormat_H264_ES).as_deref(), Some("H.264"), "a transport stream's H.264");
+        assert_eq!(codec_name(&MFVideoFormat_HEVC_ES).as_deref(), Some("HEVC"), "not its FOURCC letters HEVS");
+        for (g, want) in [(MFAudioFormat_AAC, "AAC"), (MFAudioFormat_MP3, "MP3"), (MFAudioFormat_FLAC, "FLAC"), (MFAudioFormat_Opus, "Opus"), (MFAudioFormat_Vorbis, "Vorbis"), (MFAudioFormat_Dolby_AC3, "AC-3"), (MFAudioFormat_WMAudioV9, "WMA"), (MFAudioFormat_PCM, "PCM")] {
+            assert_eq!(codec_name(&g).as_deref(), Some(want));
+        }
+        assert_eq!(codec_name(&fourcc(b"XYZ0")).as_deref(), Some("XYZ0"), "an unknown FOURCC keeps its letters");
+        assert_eq!(codec_name(&GUID::from_u128(0x1234)), None, "a number with nothing to say has no name");
+    }
 }

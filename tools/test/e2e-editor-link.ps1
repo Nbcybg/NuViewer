@@ -65,11 +65,12 @@ try {
         if ($back) { Write-Host ("    viewer back after {0:N0} ms; title: {1}" -f ((Get-Date) - $t1).TotalMilliseconds, $back.MainWindowTitle) }
         Check 'the editor has closed' ([bool](Wait-Until { -not (Get-Process nueditor -ErrorAction SilentlyContinue) } 5000))
         Check 'the discarded turn left the file alone and no pair file behind' ((Test-Path $a) -and -not (Test-Path "$a.nuedit"))
-    }
+    } else { Check 'a pending turn arrives as an edit (marker in the title)' $false 'did not run: $ed' }
 }
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     Kill-Ours
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

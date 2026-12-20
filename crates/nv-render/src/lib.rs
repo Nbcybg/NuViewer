@@ -3,6 +3,7 @@
 
 pub mod display;
 mod extras;
+pub mod loss;
 mod mesh;
 mod output;
 mod spine;
@@ -63,7 +64,18 @@ pub struct Renderer {
     bg: [f32; 4],
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    swapchain: IDXGISwapChain1,
+    /// None only while the device is being replaced (see `recreate`): a window holds one swap chain at a time.
+    swapchain: Option<IDXGISwapChain1>,
+    /// Why the device is gone (an HRESULT), until a new one is made (see `loss`).
+    lost: Option<i32>,
+    /// Set from another thread by the device-removed wait, which has no Renderer to write `lost` into.
+    loss_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Calls the app when the driver takes the device away (from any thread).
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// The registered device-removed wait; dropped before the device goes.
+    loss_watch: Option<loss::LossWatch>,
+    /// An upload that was in progress when the device was lost, for the caller to send again (see `recreate`).
+    recovered_upload: Option<(u64, Image, f64)>,
     /// Where frames are drawn: the buffer itself, or `layer` on its way there.
     rtv: Option<ID3D11RenderTargetView>,
     /// The buffer's view while there is a layer in between.
@@ -284,7 +296,12 @@ impl Renderer {
             let mut r = Renderer {
                 device,
                 ctx,
-                swapchain,
+                swapchain: Some(swapchain),
+                lost: None,
+                loss_signal: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                wake: None,
+                loss_watch: None,
+                recovered_upload: None,
                 rtv: None,
                 back_rtv: None,
                 layer: None,
@@ -317,15 +334,24 @@ impl Renderer {
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let (w, h) = (width.max(1), height.max(1));
-        if (w, h) == self.size {
+        // A target still there means the size already caught up. Without one (the last ResizeBuffers failed
+        // for some other reason than a lost device) the same size is tried again instead of waiting for a new one.
+        if (w, h) == self.size && self.rtv.is_some() {
             return Ok(());
         }
+        let Some(swapchain) = self.swapchain.clone() else { return Err("no swap chain".into()) };
         self.release_targets();
-        unsafe {
-            self.swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).map_err(err("ResizeBuffers"))?;
+        let r = unsafe { swapchain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) };
+        if let Err(e) = r {
+            // Nothing is held now: the next resize or frame tries again.
+            return Err(self.fail(e, "ResizeBuffers"));
         }
         self.size = (w, h);
-        self.create_rtv()
+        let r = self.create_rtv();
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -340,6 +366,17 @@ impl Renderer {
 
     /// Upload `img` (RGBA8) as a texture with a full mip chain under `id`.
     pub fn upload(&mut self, id: u64, img: &Image) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.upload_now(id, img);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn upload_now(&mut self, id: u64, img: &Image) -> Result<(), String> {
         if img.width > MAX_TEXTURE_DIM || img.height > MAX_TEXTURE_DIM {
             return Err(format!("image {}x{} exceeds GPU texture limit (tiling not implemented yet)", img.width, img.height));
         }
@@ -369,6 +406,17 @@ impl Renderer {
     /// Replace the picture under `id` with `rgba` (`width` x `height`, straight RGBA8) over and over, many times a second (a playing
     /// skeleton): one mip level, and a texture that already has this size is written in place instead of being made again.
     pub fn upload_live(&mut self, id: u64, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.upload_live_now(id, width, height, rgba);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn upload_live_now(&mut self, id: u64, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
         if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM || rgba.len() < width as usize * height as usize * 4 {
             return Err(format!("live picture {width}x{height} can't be uploaded"));
         }
@@ -411,6 +459,9 @@ impl Renderer {
     /// Start copying `img` to the GPU under `id`; `step_upload` does the work. Only one upload runs at a time:
     /// returns the picture back when another is still in progress. `tag` is handed back untouched with the result.
     pub fn begin_upload(&mut self, id: u64, img: Image, tag: f64) -> Result<(), (Image, String)> {
+        if self.is_lost() {
+            return Err((img, "the graphics device was lost".into()));
+        }
         if self.pending.is_some() {
             return Err((img, "another upload is in progress".into()));
         }
@@ -427,6 +478,17 @@ impl Renderer {
     /// Copy bands of the picture for up to `budget` (at least one band). Returns the picture once everything is on the
     /// GPU (it is cached by then), `None` while more remains.
     pub fn step_upload(&mut self, budget: std::time::Duration) -> Result<Option<UploadDone>, String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.step_upload_now(budget);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn step_upload_now(&mut self, budget: std::time::Duration) -> Result<Option<UploadDone>, String> {
         let t0 = std::time::Instant::now();
         let Some(mut p) = self.pending.take() else { return Ok(None) };
         let w = p.img.width;
@@ -435,8 +497,14 @@ impl Renderer {
         let band_rows = (BAND_BYTES / (w as usize * texel).max(1)).clamp(1, p.img.height as usize) as u32;
         loop {
             if p.cur.is_none() {
-                // On failure `pending` stays cleared; the caller reports the error.
-                let t = self.create_mipped(w, p.img.height, p.mips, format)?;
+                // On failure the picture stays pending, so the caller can take it back with `cancel_upload`.
+                let t = match self.create_mipped(w, p.img.height, p.mips, format) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.pending = Some(p);
+                        return Err(e);
+                    }
+                };
                 p.cur = Some((t.0, t.1, 0));
             }
             let frame_no = p.done.len();
@@ -600,6 +668,17 @@ impl Renderer {
         }
     }
 
+    /// Ask the driver to give back the memory it keeps for textures that were dropped (the window went to the
+    /// taskbar): without this the process keeps those pages in its pool until it needs them again.
+    pub fn trim_driver_memory(&self) {
+        unsafe {
+            self.ctx.Flush();
+            if let Ok(d3) = self.device.cast::<IDXGIDevice3>() {
+                d3.Trim();
+            }
+        }
+    }
+
     /// Forget every cached image and thumbnail (a different folder was opened).
     pub fn clear_cache(&mut self) {
         self.textures.clear();
@@ -650,6 +729,17 @@ impl Renderer {
 
     /// Upload a model's geometry under `id` (the pipeline is created on first use).
     pub fn upload_mesh(&mut self, id: u64, mesh: &std::sync::Arc<nv_codecs::model::Mesh>) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.upload_mesh_now(id, mesh);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn upload_mesh_now(&mut self, id: u64, mesh: &std::sync::Arc<nv_codecs::model::Mesh>) -> Result<(), String> {
         if self.mesh.is_none() {
             self.mesh = Some(mesh::MeshPipeline::new(&self.device)?);
         }
@@ -700,10 +790,20 @@ impl Renderer {
     }
 
     pub fn upload_thumb(&mut self, id: u64, img: &Image) -> Result<(), String> {
-        let (_tex, srv) = upload_immutable(&self.device, img.width, img.height, &img.rgba)?;
-        let bytes = img.width as usize * img.height as usize * 4;
-        self.thumbs.insert(id, Texture { frames: vec![srv], delays: Vec::new(), frame: 0, width: img.width, height: img.height, mips: 1, bytes, orientation: 1, video: false, light: None });
-        Ok(())
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        match upload_immutable(&self.device, img.width, img.height, &img.rgba) {
+            Ok((_tex, srv)) => {
+                let bytes = img.width as usize * img.height as usize * 4;
+                self.thumbs.insert(id, Texture { frames: vec![srv], delays: Vec::new(), frame: 0, width: img.width, height: img.height, mips: 1, bytes, orientation: 1, video: false, light: None });
+                Ok(())
+            }
+            Err(e) => {
+                self.check_device_removed();
+                Err(e)
+            }
+        }
     }
 
     pub fn retain_thumbs(&mut self, keep: impl Fn(u64) -> bool) {
@@ -721,10 +821,20 @@ impl Renderer {
     }
 
     pub fn upload_overlay(&mut self, id: u64, img: &Image) -> Result<(), String> {
-        let (_tex, srv) = upload_immutable(&self.device, img.width, img.height, &img.rgba)?;
-        let bytes = img.width as usize * img.height as usize * 4;
-        self.overlays.insert(id, Texture { frames: vec![srv], delays: Vec::new(), frame: 0, width: img.width, height: img.height, mips: 1, bytes, orientation: 1, video: false, light: None });
-        Ok(())
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        match upload_immutable(&self.device, img.width, img.height, &img.rgba) {
+            Ok((_tex, srv)) => {
+                let bytes = img.width as usize * img.height as usize * 4;
+                self.overlays.insert(id, Texture { frames: vec![srv], delays: Vec::new(), frame: 0, width: img.width, height: img.height, mips: 1, bytes, orientation: 1, video: false, light: None });
+                Ok(())
+            }
+            Err(e) => {
+                self.check_device_removed();
+                Err(e)
+            }
+        }
     }
 
     pub fn overlay_size(&self, id: u64) -> Option<(u32, u32)> {
@@ -776,6 +886,18 @@ impl Renderer {
 
     /// Start a frame: bind the render target and pipeline state, and clear.
     pub fn begin(&mut self, clear: [f32; 4]) -> bool {
+        // Nothing is sent to a device that is gone (the app makes a new one first, see `loss::Renderer::recreate`).
+        if self.is_lost() {
+            return false;
+        }
+        if self.rtv.is_none() {
+            // A resize that failed for another reason: the same size is asked for again (and a device
+            // that went away in the meantime is remembered by it).
+            let (w, h) = self.size;
+            if self.resize(w, h).is_err() {
+                return false;
+            }
+        }
         unsafe {
             let Some(rtv) = self.rtv.clone() else { return false };
             let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -821,10 +943,15 @@ impl Renderer {
 
     /// Present the frame (vsync). DXGI_STATUS_OCCLUDED is a success code, so `is_err()` ignores it.
     pub fn end(&mut self) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device is gone".into());
+        }
         self.compose()?;
-        let hr = unsafe { self.swapchain.Present(1, DXGI_PRESENT(0)) };
+        let Some(swapchain) = self.swapchain.clone() else { return Err("no swap chain".into()) };
+        let hr = unsafe { swapchain.Present(1, DXGI_PRESENT(0)) };
         if hr.is_err() {
-            return Err(format!("Present: {hr:?}"));
+            let e = windows::core::Error::from_hresult(hr);
+            return Err(self.fail(e, "Present"));
         }
         Ok(())
     }
@@ -843,7 +970,10 @@ impl Renderer {
             let rot = [snap(a.cos()), snap(a.sin()), w, h];
             let ndc = [dst[0] / w * 2.0 - 1.0, 1.0 - dst[1] / h * 2.0, dst[2] / w * 2.0 - 1.0, 1.0 - dst[3] / h * 2.0];
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(&self.cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).map_err(err("Map"))?;
+            let mapped = self.ctx.Map(&self.cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m));
+            if let Err(e) = mapped {
+                return Err(self.fail(e, "Map"));
+            }
             let p = m.pData as *mut f32;
             std::ptr::copy_nonoverlapping(ndc.as_ptr(), p, 4);
             std::ptr::copy_nonoverlapping(params.as_ptr(), p.add(4), 4);
@@ -958,5 +1088,12 @@ impl Renderer {
             self.draw_current(d, nearest)?;
         }
         self.end()
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        // The device-removed wait must end before the device goes: no callback afterwards, no leaked handles.
+        self.loss_watch = None;
     }
 }

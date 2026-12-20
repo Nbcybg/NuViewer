@@ -38,6 +38,17 @@ impl Renderer {
     /// Put a decoded video frame (BGRA, `w` x `h`) into texture `id`, creating it on the first call or when the size changes.
     /// The texture has a mip chain like every picture, so a 4K frame shrunk to a window stays smooth.
     pub fn upload_video(&mut self, id: u64, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.upload_video_now(id, w, h, bgra);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn upload_video_now(&mut self, id: u64, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
         if bgra.len() < (w as usize) * (h as usize) * 4 || w == 0 || h == 0 || w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
             return Err("video frame has an unusable size".into());
         }

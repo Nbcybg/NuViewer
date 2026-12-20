@@ -130,34 +130,50 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Open Explorer with `path` selected.
+/// Open Explorer with `path` selected. In a package a path this program wrote under `%APPDATA%` / `%LOCALAPPDATA%`
+/// is resolved to where it really is first: Explorer is not in the package and would see another folder.
 pub fn reveal_in_explorer(path: &Path) {
     use std::os::windows::process::CommandExt;
+    let path = crate::package::external_path(path);
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+/// Open Explorer at `dir` itself (not its parent with the folder selected). The path is resolved like
+/// `reveal_in_explorer` does: in a package this program's own `%APPDATA%` / `%LOCALAPPDATA%` folders are
+/// elsewhere than Explorer would look.
+pub fn open_folder(dir: &Path) {
+    let dir = crate::package::external_path(dir);
+    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
 }
 
 /// Where Zadig lives: `NUIMPORTER_ZADIG`, then beside this program, then the cache the
 /// first-use download below fills. Shared by NuImporter and NuQuick.
-pub fn zadig_path() -> Option<PathBuf> {
+/// In a Microsoft Store package an error: it may be neither carried nor downloaded there (Store policy 10.1.5 / 10.2.4).
+pub fn zadig_path() -> Result<PathBuf, String> {
+    if crate::package::is_packaged() {
+        return Err(nv_text::t("store.zadig").to_string());
+    }
     let want = |p: PathBuf| if p.is_file() { Some(p) } else { None };
     if let Some(p) = std::env::var_os("NUIMPORTER_ZADIG").map(PathBuf::from).and_then(want) {
-        return Some(p);
+        return Ok(p);
     }
     if let Ok(me) = std::env::current_exe() {
         if let Some(p) = me.parent().and_then(|dir| want(dir.join("zadig.exe"))) {
-            return Some(p);
+            return Ok(p);
         }
     }
-    std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("NuViewer").join("tools").join("zadig.exe")).and_then(want)
+    std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("NuViewer").join("tools").join("zadig.exe")).and_then(want).ok_or_else(|| "Zadig was not found".to_string())
 }
 
 /// Open Zadig elevated so the user can put a camera on the WinUSB driver libusb needs for
 /// direct capture. Downloads the official build (and verifies its "Akeo Consulting"
 /// signature) into the cache above on first use. Windows shows the UAC prompt.
+/// In a Store package nothing is opened or downloaded: the user is told to use the website's version.
 pub fn open_zadig(hwnd: HWND) -> Result<(), String> {
     let zadig = match zadig_path() {
-        Some(p) => p,
-        None => {
+        Ok(p) => p,
+        Err(e) if crate::package::is_packaged() => return Err(e),
+        Err(_) => {
             let cache = std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("NuViewer").join("tools").join("zadig.exe")).ok_or("no LOCALAPPDATA")?;
             if let Some(parent) = cache.parent() {
                 let _ = std::fs::create_dir_all(parent);

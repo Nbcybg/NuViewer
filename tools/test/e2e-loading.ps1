@@ -54,6 +54,7 @@ try {
     Make-Picture "$d\a_small.png" 800 600 80
     foreach ($n in 'b', 'c', 'd', 'e', 'f', 'g') { Make-Picture "$d\${n}_filler.png" 800 600 80 }
     $gen = Join-Path $target 'release\examples\gen_big.exe'
+    if (-not (Test-Path $gen)) { $gen = Join-Path $target 'debug\examples\gen_big.exe' }   # cargo test builds it there
     if (-not (Test-Path $gen)) { throw "build the generator first: cargo build --release -p nv-codecs --example gen_big" }
     & $gen png-noise "$d\z_big.png" | Out-Null
     Write-Host ("big picture: {0:N0} MB on disk" -f ((Get-Item "$d\z_big.png").Length / 1MB))
@@ -64,6 +65,7 @@ try {
     $before = Pixel $cx $cy
     Check "small picture: the green marker is in the middle  [$($before.R),$($before.G),$($before.B)]" (($before.G -gt 180) -and ($before.R -lt 90))
     Key 0x23 0   # End: the big picture, never prefetched
+    [void](Wait-Until { (Title) -like 'z_big*' } 3000)   # the title still says a_small until the viewer has taken the key
     $stages = @{}; $sw = [Diagnostics.Stopwatch]::StartNew(); $shot = $false
     while ((Title) -like '*loading*' -and $sw.ElapsedMilliseconds -lt 90000) {
         $t = Title
@@ -141,10 +143,10 @@ try {
         $c1 = Pixel $cx ($cy - 1)
         $c2 = Pixel $cx $cy
         Check "TGA top row is red, bottom row green, as stored  [$($c1.R),$($c1.G),$($c1.B) / $($c2.R),$($c2.G),$($c2.B)]" (($c1.R -gt 200) -and ($c1.G -lt 60) -and ($c2.G -gt 200) -and ($c2.R -lt 60))
-    }
+    } else { Check 'the TGA title shows its size 4x2' $false 'did not run: $opened' }
     $opened = Open-Viewer "$f\sample.ppm"
     Check 'a .ppm opens' $opened
-    if ($opened) { Check 'the PPM title shows its size 2x1' ((Title) -match '2x1') (Title) }
+    if ($opened) { Check 'the PPM title shows its size 2x1' ((Title) -match '2x1') (Title) } else { Check 'the PPM title shows its size 2x1' $false 'did not run: $opened' }
 
     # ============================================================================================
     Write-Host "`n[5] 3D model textures"
@@ -160,7 +162,7 @@ try {
         $on = Pixel $cx $cy
         Shot 'model-textured'
         Check "textures on: the quad is coloured by the picture (magenta)  [$($on.R),$($on.G),$($on.B)]" (($on.R -gt 40) -and ($on.B -gt 40) -and ($on.G -lt 25) -and ([math]::Abs($on.R - $on.B) -lt 25))
-    }
+    } else { Check 'the title counts the texture' $false 'did not run: $opened' }
     Use-Settings "$sandbox\tex_off.ini" "canvas = 000000`nmodel_textures = false"
     $opened = Open-Viewer "$m\quad.obj"
     if ($opened) {
@@ -171,6 +173,7 @@ try {
     } else { Check 'the plain quad opens' $false }
 }
 finally {
+    Stop-Started
     Close-Viewer
     Remove-Item -Recurse -Force $sandbox -ErrorAction SilentlyContinue
 }

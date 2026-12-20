@@ -110,6 +110,7 @@ try {
 catch { Write-Host "  ERROR  $_" -ForegroundColor Red; $script:fail++ }
 finally {
     if ($ed -and -not $ed.HasExited) { $ed.Kill(); [void]$ed.WaitForExit(3000) }
+    Stop-Started
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 Write-Host ""

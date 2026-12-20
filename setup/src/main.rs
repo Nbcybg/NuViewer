@@ -294,12 +294,13 @@ fn wizard(_args: &Args, env: &Env, dir: PathBuf) -> Option<Wizard> {
     form.button(ID_BROWSE, 470, 47, 78, 26, "Browse…", false);
     form.label(14, 84, 532, 20, "Open these image formats with NuViewer (you can change this later with \"NuViewer file types\"):");
     let bottom = assoc::build_checklist(&form, 12, 108, 536, &picked);
-    form.button(assoc::ID_SELECT_ALL, 12, bottom + 2, 96, 26, "Select all", false);
-    form.button(assoc::ID_SELECT_NONE, 116, bottom + 2, 96, 26, "Select none", false);
+    // The same gap under the list as between its groups (it already includes one gap).
+    form.button(assoc::ID_SELECT_ALL, 12, bottom, 96, 26, "Select all", false);
+    form.button(assoc::ID_SELECT_NONE, 116, bottom, 96, 26, "Select none", false);
     form.check(ID_START_MENU, 14, bottom + 38, 250, 22, "Create a Start menu shortcut", true);
     form.check(ID_DESKTOP, 280, bottom + 38, 250, 22, "Create a desktop shortcut", false);
     form.check(ID_LAUNCH, 14, bottom + 62, 400, 22, "Start NuViewer when Setup finishes", false);
-    form.check(ID_PORTABLE, 14, bottom + 88, 534, 22, "Portable copy: only unpack into this folder (nothing is registered, settings stay beside the programs)", false);
+    form.check(ID_PORTABLE, 14, bottom + 86, 534, 22, "Portable copy: only unpack into this folder (nothing is registered, settings stay beside the programs)", false);
     form.button(ID_OK, 372, bottom + 120, 84, 28, if upgrading { "Update" } else { "Install" }, true);
     form.button(ID_CANCEL, 464, bottom + 120, 84, 28, "Cancel", false);
 

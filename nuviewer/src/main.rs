@@ -5,6 +5,7 @@ mod colour;
 mod compare;
 mod controls;
 mod display;
+mod device_lost;
 mod document;
 mod editor_ui;
 mod extras;
@@ -42,6 +43,7 @@ use compare::ProxyCache;
 use gallery::{Gallery, GALLERY_CELL, GALLERY_CELL_MAX, GALLERY_CELL_MIN, GALLERY_GAP};
 use hud::Hud;
 use nv_core::keys::Keymap;
+use nv_core::prefs::{neighbours, MemoryUse};
 use nv_core::sequence::{self, Run};
 use nv_core::settings::{Settings, WheelAction};
 use nv_core::{FolderList, Layout, Loaded, Loader, UndoOp};
@@ -74,6 +76,8 @@ const TIMER_DOC_DETAIL: u32 = 14;
 const TIMER_BAR_TIP: u32 = 15;
 /// Compare mode: blink swaps the reference and the picture on screen.
 const TIMER_COMPARE: u32 = 16;
+/// A lost graphics device: the next try at making a new one (see `device_lost.rs`).
+const TIMER_LOST: u32 = 17;
 /// Fullscreen: how often the pointer is checked against the bottom screen edge (taskbar reveal).
 const EDGE_POLL_MS: u32 = 80;
 /// In fullscreen the pointer disappears after this long without moving.
@@ -125,6 +129,46 @@ fn spawn_gallery(path: Option<&Path>, windowed: bool, enter: bool) -> bool {
     }
 }
 
+/// Tell a running gallery to come up (on `path`) and give it the front, while this window still exists and is in
+/// front. False if no gallery window is up.
+fn tell_gallery(hwnd: WindowHandle, path: Option<String>) -> bool {
+    let Some(g) = nv_win::instance::visible_window(nv_win::instance::Program::Gallery) else { return false };
+    let req = nv_win::instance::OpenRequest { path, gallery: true, from_gallery: false, enter: false };
+    let _ = nv_win::instance::send_to(nv_win::instance::Program::Gallery, &req);
+    nv_win::instance::hand_over(hwnd, g);
+    true
+}
+
+/// Start NuGallery and give it the front once its window is visible (at most 4 s, pumping messages so this window
+/// stays alive meanwhile). False only if it could not be started at all: a slow start must not keep the viewer
+/// open, and a close that came while waiting ends it too.
+fn start_gallery_in_front(hwnd: WindowHandle, path: Option<&Path>, windowed: bool) -> bool {
+    if !spawn_gallery(path, windowed, false) {
+        return false;
+    }
+    nv_win::wait_pumping(Duration::from_secs(4), || nv_win::instance::visible_window(nv_win::instance::Program::Gallery).is_some());
+    if let Some(g) = nv_win::instance::visible_window(nv_win::instance::Program::Gallery) {
+        nv_win::instance::hand_over(hwnd, g);
+    }
+    true
+}
+
+/// This viewer is going back to the gallery (it was started by it): give the gallery the front and the picture seen
+/// last, while this window still exists. Windows activates another program as soon as the window with the foreground
+/// is destroyed, and after that the gallery can no longer be given the foreground. Does nothing if no gallery is up:
+/// the end of `main` still tries to tell one.
+fn hand_back_to_gallery(hwnd: WindowHandle) {
+    if !FROM_GALLERY.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(g) = nv_win::instance::visible_window(nv_win::instance::Program::Gallery) else { return };
+    let path = LAST_SEEN.lock().ok().and_then(|l| l.clone());
+    let req = nv_win::instance::OpenRequest { path, gallery: true, from_gallery: false, enter: false };
+    let _ = nv_win::instance::send_to(nv_win::instance::Program::Gallery, &req);
+    nv_win::instance::hand_over(hwnd, g);
+    FROM_GALLERY.store(false, Ordering::Relaxed);
+}
+
 const VK_BACK: u32 = 0x08;
 const VK_RETURN: u32 = 0x0D;
 const VK_UP: u32 = 0x26;
@@ -149,17 +193,42 @@ const GPU_BUDGET_MIN: usize = 768 * 1024 * 1024;
 const GPU_BUDGET_MAX: usize = 2560 * 1024 * 1024;
 const MB: usize = 1024 * 1024;
 
-/// The soft cache budget and the hard ceiling compare may reach, from the card's memory and the
-/// user's overrides (`gpu_limit_mb`, `compare_gpu_limit_mb`; 0 = automatic). Both stay 256 MB below
-/// the card's memory so the compositor, the driver and other programs keep their share.
-pub(crate) fn gpu_limits(vram: u64, soft_mb: u32, hard_mb: u32) -> (usize, usize) {
+/// The soft cache budget and the hard ceiling compare may reach, from the card's memory, the memory
+/// choice (Low keeps less, Balanced caps the automatic size) and the user's overrides (`gpu_limit_mb`
+/// for Custom, `compare_gpu_limit_mb`; 0 = automatic). Both stay 256 MB below the card's memory so
+/// the compositor, the driver and other programs keep their share.
+pub(crate) fn gpu_limits(vram: u64, mode: MemoryUse, soft_mb: u32, hard_mb: u32) -> (usize, usize) {
     let vram = vram as usize;
     let top = if vram > 512 * MB { vram - 256 * MB } else { GPU_BUDGET_MAX };
     let auto_soft = (vram / 10 * 4).clamp(GPU_BUDGET_MIN, GPU_BUDGET_MAX.min(top.max(GPU_BUDGET_MIN)));
-    let soft = if soft_mb == 0 { auto_soft } else { (soft_mb as usize * MB).clamp(256 * MB, top.max(256 * MB)) };
+    // The memory choice sets the cache size: Low keeps one picture ahead only, Balanced at most
+    // 768 MB of the automatic size, Fast all of it and Custom the user's MB (0 = automatic).
+    let soft = match mode {
+        MemoryUse::Low => 256 * MB,
+        MemoryUse::Balanced => auto_soft.min(768 * MB),
+        MemoryUse::Fast => auto_soft,
+        MemoryUse::Custom if soft_mb == 0 => auto_soft,
+        MemoryUse::Custom => soft_mb as usize * MB,
+    };
+    let soft = soft.clamp(256 * MB, top.max(256 * MB));
     let auto_hard = if vram == 0 { GPU_BUDGET_MAX } else { vram / 10 * 8 };
     let hard = if hard_mb == 0 { auto_hard } else { hard_mb as usize * MB };
     (soft, hard.clamp(soft, top.max(soft)))
+}
+
+/// GPU bytes of recently seen pictures worth keeping: a share of the cache budget that follows the memory choice
+/// (none with Low, a quarter with Balanced / Custom, half with Fast). None while compare is open (that room goes to
+/// the reference) and none while the window is minimised: a window in the taskbar gives every picture back but the
+/// one on screen, whatever the choice says about the normal window.
+fn history_share(mode: MemoryUse, budget: usize, compare_open: bool, minimized: bool) -> usize {
+    if compare_open || minimized {
+        return 0;
+    }
+    match mode {
+        MemoryUse::Low => 0,
+        MemoryUse::Balanced | MemoryUse::Custom => budget / 4,
+        MemoryUse::Fast => budget / 2,
+    }
 }
 /// Max time spent uploading textures per wake-up, so key presses stay responsive.
 const UPLOAD_SLICE: Duration = Duration::from_millis(8);
@@ -407,6 +476,9 @@ struct App {
     gallery: Gallery,
     wake: Arc<dyn Fn() + Send + Sync>,
     folder: FolderList,
+    /// The file asked for on the command line that is not there (its folder was listed instead): the error card
+    /// names it until the next navigation or open.
+    missing_file: Option<PathBuf>,
     view: View,
     /// Direction of the last navigation (+1/-1): prefetch leans this way.
     dir: isize,
@@ -473,8 +545,6 @@ struct App {
     /// The film strip on the right edge (see `strip.rs`) and read mode, two pages without a gap (see `read.rs`).
     strip: strip::Strip,
     read: read::Read,
-    /// The NuEditor mock-up is open (see `editor_ui.rs`).
-    editor: editor_ui::Editor,
     /// The layer panel of a PSD / XCF / OpenRaster file (see `layers_ui.rs`).
     layers: layers_ui::Layers,
     /// The Spine player (see `spine.rs`).
@@ -522,12 +592,16 @@ struct App {
     gpu_budget: usize,
     /// The ceiling compare may briefly reach above `gpu_budget` (a user setting, else 80% of the card's memory).
     gpu_compare_ceiling: usize,
+    /// The window is minimised and its pictures were given back (see `drop_all_but_current`).
+    minimized: bool,
     /// A decode was cancelled while it was still wanted: ask for it again.
     retry: bool,
     /// The picture the user is waiting for, and since when (drives the loading panel).
     loading_since: Option<(u64, Instant)>,
     /// The exposure and the screen the window is on (see `hdr_ui.rs`).
     hdr: hdr_ui::Hdr,
+    /// A lost graphics device and its retries (see `device_lost.rs`).
+    lost: device_lost::DeviceLost,
 }
 
 impl App {
@@ -574,6 +648,9 @@ impl App {
 
     /// The pages right before and after the current one: kept decoded so turning a page is instant.
     fn wanted_pages(&self) -> Vec<PathBuf> {
+        if self.minimized {
+            return Vec::new(); // the window is in the taskbar: the page on screen is enough
+        }
         let Some((p, n)) = self.doc_pages() else { return Vec::new() };
         let file = &self.folder.files[self.folder.index];
         let order: [i64; 2] = if self.dir >= 0 { [1, -1] } else { [-1, 1] };
@@ -595,13 +672,14 @@ impl App {
     }
 
     /// Indices to keep decoded, most important first: current, next in travel direction, previous, then further ahead.
+    /// The memory choice (Settings > Viewer) decides how many of those there are; a minimised window keeps only the
+    /// picture on screen.
     fn wanted(&self) -> Vec<usize> {
         if self.read.on && self.mode == Mode::Viewer && !self.folder.files.is_empty() {
             return self.read_wanted(); // both pages of the spread on screen, then the neighbouring spreads
         }
         let n = self.folder.files.len() as isize;
         let cur = self.folder.index as isize;
-        let d = self.dir;
         let mut out = Vec::new();
         let push = |i: isize, out: &mut Vec<usize>| {
             if (0..n).contains(&i) && !out.contains(&(i as usize)) {
@@ -614,11 +692,14 @@ impl App {
         if let Some(r) = self.compare.reference {
             push(r as isize, &mut out);
         }
+        if self.minimized {
+            return out; // the window is in the taskbar: nothing else stays decoded
+        }
         if let (true, Some(next)) = (self.slide.on, self.slide.next) {
             push(next as isize, &mut out); // the slideshow knows exactly where it goes next
         }
-        for off in [d, -d, 2 * d, 3 * d, -2 * d, 4 * d, -3 * d, 5 * d] {
-            push(cur + off, &mut out);
+        for i in neighbours(self.settings.more.memory_use, self.folder.files.len(), self.folder.index, self.dir) {
+            push(i as isize, &mut out);
         }
         out
     }
@@ -627,8 +708,12 @@ impl App {
         if self.mode == Mode::Gallery {
             return self.gallery_title();
         }
-        let Some(path) = self.folder.current() else { return "NuViewer — no images".into() };
+        let Some(path) = self.folder.current() else { return hud::no_images_title() };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // While the device is gone the title says why (the HRESULT, not a parsed error text).
+        if let Some(hr) = self.renderer.lost_reason() {
+            return format!("{name} \u{2014} {} \u{2014} NuViewer", nv_text::tf("viewer.device_lost", &[&format!("0x{hr:08X}")]));
+        }
         let pos = self.position_text();
         let id = self.id_at(self.folder.index); // the page being shown, not just the file
         let frames = match self.renderer.frame_count(id) {
@@ -673,7 +758,7 @@ impl App {
 
     /// Take the GPU cache budget and compare's ceiling from the card and the settings.
     fn apply_gpu_limits(&mut self) {
-        let (soft, hard) = gpu_limits(self.renderer.video_memory(), self.settings.more.gpu_limit_mb, self.settings.more.compare_gpu_limit_mb);
+        let (soft, hard) = gpu_limits(self.renderer.video_memory(), self.settings.more.memory_use, self.settings.more.gpu_limit_mb, self.settings.more.compare_gpu_limit_mb);
         self.gpu_budget = soft;
         self.gpu_compare_ceiling = hard;
     }
@@ -687,10 +772,9 @@ impl App {
     /// kept by the renderer even if unwanted, so call this again once a new image has been shown.
     fn evict(&mut self) {
         let mut want_ids = self.wanted_ids();
-        // Recently shown pictures stay too, newest first, while together they take less than half of the GPU budget.
-        // While compare is open that room goes to the reference instead: history is the first thing the
-        // quality ladder gives up.
-        let history_limit = if self.compare.is_open() { 0 } else { self.gpu_budget / 2 };
+        // Recently shown pictures stay too, newest first, while together they take less than their share of the GPU
+        // budget (see `history_share`). Nothing is kept while the window is minimised or compare is open.
+        let history_limit = history_share(self.settings.more.memory_use, self.gpu_budget, self.compare.is_open(), self.minimized);
         let mut history = 0usize;
         for &id in self.seen.iter().rev() {
             if want_ids.contains(&id) {
@@ -736,6 +820,106 @@ impl App {
                 self.renderer.remove(id);
             }
         }
+    }
+
+    /// Minimising is not passed on as an event of its own (nv-win drops WM_SIZE with an empty size), so
+    /// `watch_minimize` wakes the window when it changes and this gives the pictures back or fetches the
+    /// neighbours again. A slideshow or a video keeps running (and keeps its pictures) while minimised.
+    fn check_minimized(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        let now = unsafe { IsIconic(self.hwnd).as_bool() };
+        if now == self.minimized {
+            // Nothing changed. While the window stays in the taskbar, anything that came back anyway (a
+            // decode that finished before its cancel, a texture kept as history) is given back here, so the
+            // memory does not creep up again between two state changes.
+            if now && self.mode == Mode::Viewer && !self.slide.on && !self.media_current() {
+                self.drop_all_but_current();
+            }
+            return;
+        }
+        if self.mode == Mode::Gallery {
+            return; // the gallery draws from thumbnails and has no full pictures to give back
+        }
+        if now && (self.slide.on || self.media_current()) {
+            return;
+        }
+        self.minimized = now;
+        if now {
+            self.drop_all_but_current();
+            // The driver keeps the dropped textures' memory in its own pool until asked to give it back.
+            self.renderer.trim_driver_memory();
+        }
+        // Minimised this also cancels the prefetches still being decoded (and asks for nothing else);
+        // restored it brings the neighbours back.
+        self.refresh();
+    }
+
+    /// The ids of the pictures on screen: one, or both pages of a read-mode spread.
+    fn current_ids(&self) -> Vec<u64> {
+        if self.folder.files.is_empty() {
+            return Vec::new();
+        }
+        if self.read.on && self.mode == Mode::Viewer {
+            let (start, len) = self.current_spread();
+            return (start..start + len).map(|i| self.wanted_id(i)).collect();
+        }
+        vec![self.id_at(self.folder.index)]
+    }
+
+    /// Give back every picture but the one on screen (and compare's reference while compare is open): the
+    /// GPU textures, their metadata, and every decoded picture still waiting on the CPU. Restoring the
+    /// window prefetches again.
+    fn drop_all_but_current(&mut self) {
+        let mut keep: HashSet<u64> = self.current_ids().into_iter().collect();
+        if let Some(r) = self.reference_id() {
+            keep.insert(r);
+        }
+        keep.insert(display::BG_ID); // the canvas picture is small next to a photo and would only be decoded again
+        // Decoded pictures waiting for their turn on the GPU are whole RGBA pictures in RAM.
+        self.staged.retain(|s| keep.contains(&s.id));
+        // The bands of a picture being copied to the GPU right now live inside the renderer.
+        if self.renderer.upload_progress().is_some_and(|(id, _)| !keep.contains(&id)) {
+            let _ = self.renderer.cancel_upload();
+            self.uploading = None;
+        }
+        // A downscaled reference being made on a worker would arrive for nobody.
+        if self.reference_id().is_none() {
+            self.compare_rx = None;
+            self.compare_reduced.clear(&mut self.renderer);
+        }
+        self.renderer.retain(|id| keep.contains(&id)); // the displayed texture is always kept
+        let r = &self.renderer;
+        self.meta.retain(|id, _| r.has(*id));
+        self.spine.rigs.retain(|id, _| r.has(*id));
+        // The history goes with them. Left in, the next evict would keep a quarter of the budget (a half with
+        // Fast) of recently seen pictures again - the very memory this gives back - whatever the mode is.
+        self.seen.retain(|id| keep.contains(id));
+    }
+
+    /// The window's minimise / restore is not passed on as an event (see `check_minimized`), so a
+    /// small watcher wakes the window while it is minimised. It ends with the window.
+    fn watch_minimize(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
+        let wake = self.wake.clone();
+        let raw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let hwnd = WindowHandle(raw as *mut std::ffi::c_void);
+            let mut last = unsafe { IsIconic(hwnd).as_bool() };
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    return; // the viewer closed
+                }
+                let now = unsafe { IsIconic(hwnd).as_bool() };
+                // While minimised, wake every time, not only on the change: one wake-up lost (the window busy,
+                // a message coalesced) would otherwise leave the pictures on the GPU for good, and a mode that
+                // has no other work left would never drop them. The check is cheap once minimised.
+                if now != last || now {
+                    last = now;
+                    (wake)();
+                }
+            }
+        });
     }
 
     /// Run the animation timer iff the displayed image is animated and we're in the viewer.
@@ -800,7 +984,7 @@ impl App {
     /// Show the current image if it's ready, evict textures nobody needs, and queue whatever is missing.
     fn refresh(&mut self) {
         if self.folder.files.is_empty() {
-            set_title(self.hwnd, "NuViewer — no images");
+            set_title(self.hwnd, &hud::no_images_title());
             return;
         }
         let want = self.wanted();
@@ -919,6 +1103,7 @@ impl App {
         // A reference that could not be put on the GPU is tried again now (the navigation evicts what it no longer needs).
         self.compare_waiting = false;
         self.folder.index = to;
+        self.missing_file = None; // the card was about the file that could not be found; another picture is showing
         self.doc_page = 1;
         self.reset_document_detail();
         if self.read.on && target_is_pdf {
@@ -979,6 +1164,13 @@ impl App {
                 match self.renderer.upload(id, &img) {
                     Ok(()) => return self.finish_ingest(id, img, l.decode_ms, read),
                     Err(e) => {
+                        if self.renderer.is_lost() {
+                            // The card went away, not the picture: keep it for after the recovery and
+                            // never mark it broken.
+                            self.staged.push_front(Staged { id, img, decode_ms: l.decode_ms, read });
+                            self.recover_device();
+                            return false;
+                        }
                         if is_ref {
                             // The driver refused it (allocation): keep compare open with the main
                             // picture and try again after a navigation, instead of a dead error.
@@ -1029,6 +1221,7 @@ impl App {
 
     /// The picture is on the GPU: remember its facts, and show it if it is the current one.
     fn finish_ingest(&mut self, id: u64, img: nv_codecs::Image, decode_ms: f64, read: Option<(u64, f64)>) -> bool {
+        self.resume_frame(id); // an animation goes back to the frame the loss found it on
         if let Some(r) = &img.rig {
             self.spine.rigs.insert(id, r.clone());
         }
@@ -1037,16 +1230,20 @@ impl App {
         self.meta.insert(id, Meta { width: dw, height: dh, decode_ms, reduced_from: img.reduced_from.map(swap), page: img.page, tris: img.mesh.as_ref().map(|m| m.triangles()), textures: img.mesh.as_ref().map(|m| m.texture_count()).unwrap_or(0), normal_maps: img.mesh.as_ref().map(|m| m.parts.iter().filter(|p| p.normal_map.is_some()).count()).unwrap_or(0), read, colour_note: img.colour_note.clone(), light_peak: img.hdr.as_ref().map(|l| l.peak), assumed: img.colour_assumed, stages: img.stages.clone() });
         if let Some(mesh) = &img.mesh {
             if let Err(e) = self.renderer.upload_mesh(id, mesh) {
-                self.toast(nv_text::tf("toast.3d_failed", &[&e]));
+                if !self.renderer.is_lost() {
+                    self.toast(nv_text::tf("toast.3d_failed", &[&e]));
+                }
             }
         }
         self.activate_document_detail(id, (dw, dh));
         let shown = !self.folder.files.is_empty() && id == self.id_at(self.folder.index);
+
         // The second page of a spread arriving also needs a redraw (it is drawn next to the first, not shown by itself).
         let (spread_start, spread_len) = self.current_spread();
         let partner = self.read.on && spread_len == 2 && id == self.wanted_id(spread_start + 1);
         if shown {
             nv_win::reveal(self.hwnd); // (does nothing unless the window was kept hidden for a start from the gallery)
+            self.hud.info_for = None; // the info panel gains the picture's own lines (it may have been made while there was none, as after a lost device)
             if let (Some((_, n)), Some(file)) = (img.page.filter(|&(_, n)| n > 1), self.folder.files.get(self.folder.index)) {
                 self.doc_total = Some((file.clone(), n)); // see `doc_pages`
             }
@@ -1107,7 +1304,13 @@ impl App {
                 }
                 match self.renderer.begin_upload(s.id, s.img, 0.0) {
                     Ok(()) => self.uploading = Some((s.id, s.decode_ms, s.read)),
-                    Err((_, e)) => {
+                    Err((img, e)) => {
+                        if self.renderer.is_lost() {
+                            // Not the picture's fault: back into the queue, and wait for the new device.
+                            self.staged.push_front(Staged { id: s.id, img, decode_ms: s.decode_ms, read: s.read });
+                            self.recover_device();
+                            break;
+                        }
                         if s.id == display::COMPARE_PROXY_ID {
                             self.compare_waiting = true;
                         } else if self.reference_id() == Some(s.id) {
@@ -1137,6 +1340,15 @@ impl App {
                 }
                 Ok(None) => break,
                 Err(e) => {
+                    if self.renderer.is_lost() {
+                        // The band failed because the card went away: take the picture back and wait.
+                        if let Some((id, img, _)) = self.renderer.cancel_upload() {
+                            let (decode_ms, read) = self.uploading.take().map(|u| (u.1, u.2)).unwrap_or((0.0, None));
+                            self.staged.push_front(Staged { id, img, decode_ms, read });
+                        }
+                        self.recover_device();
+                        break;
+                    }
                     if let Some(u) = self.uploading.take() {
                         if u.0 == display::COMPARE_PROXY_ID {
                             self.compare_waiting = true;
@@ -1166,6 +1378,7 @@ impl App {
 
     /// Drain finished decodes, uploading to the GPU within a small time slice.
     fn on_user(&mut self) {
+        self.recover_device(); // the device-removed wait wakes us here
         let t0 = Instant::now();
         self.poll_background();
         self.media_pump();
@@ -1180,7 +1393,10 @@ impl App {
                     Ok(img) => match self.renderer.upload_thumb(id, &img) {
                         Ok(()) => got_thumb = true,
                         Err(_) => {
-                            self.gallery.failed.insert(id);
+                            // A card that is gone is not a broken thumbnail: it is asked for again after the recovery.
+                            if !self.renderer.is_lost() {
+                                self.gallery.failed.insert(id);
+                            }
                         }
                     },
                     Err(_) => {
@@ -1237,6 +1453,7 @@ impl App {
     fn after_ingest(&mut self, shown_new: bool) {
         if shown_new {
             self.evict(); // the previously displayed texture may now be unwanted
+            self.media_sync(); // the picture just shown may be a video whose player is not open yet
             self.sync_anim();
             // A document page just appeared: now that its page count is known, start on the neighbouring pages.
             if self.doc_pages().is_some() && !self.wanted_pages().is_empty() {
@@ -1265,6 +1482,7 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.recover_device(); // a loss noticed since the last frame gets its new device here
         if self.mode == Mode::Gallery {
             return self.draw_gallery();
         }
@@ -1348,6 +1566,12 @@ impl App {
     }
 
     fn handle(&mut self, ev: Event) {
+        self.check_minimized(); // the window may have gone to (or come back from) the taskbar
+        // The card about a file that was not found belongs to the moment the viewer opened: the next key takes it
+        // away (the rest of its folder is already listed and browsable behind it).
+        if matches!(&ev, Event::Key(_)) && self.missing_file.take().is_some() {
+            invalidate(self.hwnd);
+        }
         // Any mouse activity brings the pointer back in fullscreen and restarts the idle countdown.
         // Windows also sends synthetic WM_MOUSEMOVEs at an unchanged position (e.g. after a repaint): those don't count.
         let activity = match ev {
@@ -1366,7 +1590,6 @@ impl App {
             self.sidebar_hover(*x, *y, *left_down);
             self.layers_hover(*x, *y, *left_down);
             self.strip_hover(*x, *y, *left_down);
-            self.editor_hover(*x, *y);
             self.controls_hover(*x, *y);
             // Not while a button is held (a hold-zoom drag, a rubber band): the bar must not jump up over what is being dragged.
             if !*left_down {
@@ -1395,8 +1618,14 @@ impl App {
         match ev {
             // Test hook (only reachable through WM_NV_INJECT_KEY; no real key has this code): proves panics are survivable.
             Event::Key(0xFFFE) => panic!("injected test panic"),
+            // Test hook beside it: the graphics device is lost as if the driver had restarted, so the recovery can be run.
+            Event::Key(0xFFFD) => {
+                self.renderer.simulate_loss();
+                self.recover_device();
+            }
             Event::Resize { width, height } => {
                 let _ = self.renderer.resize(width, height);
+                self.recover_device(); // the resize may have found the device gone
                 if self.mode == Mode::Gallery {
                     let lay = self.layout();
                     self.gallery.scroll = lay.clamp_scroll(self.gallery.scroll);
@@ -1442,6 +1671,7 @@ impl App {
             Event::Timer(TIMER_DOC_DETAIL) => self.document_detail_timer(),
             Event::Timer(TIMER_BAR_TIP) => self.bar_tip_tick(),
             Event::Timer(TIMER_COMPARE) => self.on_compare_timer(),
+            Event::Timer(TIMER_LOST) => self.recover_device(),
             Event::Timer(TIMER_EDGE) => self.edge_tick(),
             Event::Timer(TIMER_SEQ) => self.seq_tick(),
             Event::Timer(TIMER_UI) => {
@@ -1574,7 +1804,7 @@ impl App {
                 if self.pick_press(x, y) {
                     return;
                 }
-                if !self.menubar_press(x, y) && !self.sidebar_press(x, y) && !self.strip_press(x, y) && !self.editor_press(x, y) && !self.controls_press(x, y) {
+                if !self.menubar_press(x, y) && !self.sidebar_press(x, y) && !self.strip_press(x, y) && !self.controls_press(x, y) {
                     if ctrl || self.is_model() || self.pano_active() {
                         self.viewer_press(x, y, ctrl); // on a 3D model / 360 view / with Ctrl held it is just another press
                     } else if self.spine_reset_view() {
@@ -1598,16 +1828,22 @@ impl App {
                 if self.pick_press(x, y) {
                     return;
                 }
-                if !self.menubar_press(x, y) && !self.sidebar_press(x, y) && !self.strip_press(x, y) && !self.editor_press(x, y) && !self.controls_press(x, y) && !self.spine_press(x, y) {
+                if !self.menubar_press(x, y) && !self.sidebar_press(x, y) && !self.strip_press(x, y) && !self.controls_press(x, y) && !self.spine_press(x, y) {
                     self.viewer_press(x, y, ctrl);
                 }
             }
             Event::MouseUp => {
+                // The film strip's scroll bar lets go here too (a lost capture arrives as MouseUp).
+                self.strip.sb_drag = None;
                 if !self.layers_release() && !self.spine_release() {
                     self.viewer_release();
                 }
             }
             Event::MouseMove { x, y, left_down } => {
+                // A grabbed film-strip scroll bar takes the drag, not the picture.
+                if left_down && self.strip_drag(y) {
+                    return;
+                }
                 if !self.layers_drag(x, left_down) && !self.spine_drag(x, y, left_down) {
                     self.viewer_drag(x, y, left_down);
                 }
@@ -1627,6 +1863,9 @@ impl App {
             Event::Close => {
                 if !self.settle_rotation() {
                     nv_win::veto_close();
+                } else {
+                    // Before the window goes: afterwards another program would own the foreground.
+                    hand_back_to_gallery(self.hwnd);
                 }
             }
         }
@@ -1643,6 +1882,7 @@ impl App {
         loader: Loader,
         wake: Arc<dyn Fn() + Send + Sync>,
         folder: FolderList,
+        missing_file: Option<PathBuf>,
         started: Instant,
         dpi: f32,
         first: Option<Loaded>,
@@ -1668,6 +1908,7 @@ impl App {
             },
             wake,
             folder,
+            missing_file,
             view: View::new(),
             dir: 1,
             meta: HashMap::new(),
@@ -1712,7 +1953,6 @@ impl App {
             open_with_ids: std::cell::RefCell::new(Vec::new()),
             strip: strip::Strip::new(),
             read: read::Read::new(),
-            editor: editor_ui::Editor::new(),
             layers: layers_ui::Layers::new(),
             spine: spine::Spine::new(),
             l2d: live2d::L2d::new(),
@@ -1739,11 +1979,17 @@ impl App {
             seen: Vec::new(),
             gpu_budget: GPU_BUDGET_MIN,
             gpu_compare_ceiling: GPU_BUDGET_MAX,
+            minimized: false,
             retry: false,
             loading_since: None,
             hdr: hdr_ui::Hdr::new(),
+            lost: device_lost::DeviceLost::new(),
             rng: 0x9E37_79B9_7F4A_7C15 ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
         };
+        // The driver's "device removed" event wakes the window, so a loss is noticed without a frame being drawn.
+        let wake = app.wake.clone();
+        app.renderer.watch_loss(wake);
+        app.watch_minimize();
         app.apply_gpu_limits();
         app.rebuild_items();
         // The first image was decoded while the GPU was starting: upload it before refresh() so it isn't re-requested.
@@ -1821,6 +2067,8 @@ struct Boot {
     /// Folder listing; arrives from a background thread (big folders take a while to list and sort).
     folder: Option<FolderList>,
     folder_rx: mpsc::Receiver<Result<FolderList, String>>,
+    /// The file asked for on the command line that is not there (its folder is listed instead).
+    missing_file: Option<PathBuf>,
     /// True if the image to open was requested straight from the command line (before the folder was listed).
     early_request: bool,
     /// File name shown in the title until the folder listing is known.
@@ -1901,6 +2149,8 @@ impl Boot {
             }
             Event::Paint => self.paint(),
             Event::Key(VK_ESCAPE) | Event::MiddleClick => quit(),
+            // The close box while still starting: the window is destroyed right after this, so hand over now.
+            Event::Close => hand_back_to_gallery(self.hwnd),
             Event::Key(vk) => {
                 if self.pending_keys.len() < 16 {
                     self.pending_keys.push((vk, nv_win::modifiers()));
@@ -1910,6 +2160,7 @@ impl Boot {
                 if from_gallery {
                     FROM_GALLERY.store(true, Ordering::Relaxed);
                 }
+                nv_win::instance::bring_to_front(self.hwnd); // the request itself is applied once the viewer exists
                 self.pending_open = Some((path, gallery))
             }
             Event::User => {
@@ -1969,7 +2220,10 @@ impl Boot {
                     if let (Some(l), Some(cur)) = (self.first.as_mut(), folder.current()) {
                         l.path = cur.clone();
                     }
-                    match Renderer::from_device(gpu, self.hwnd, self.size.0, self.size.1) {
+                    // The size the window has now, not the one last seen from a message: `reveal` (inside a paint) can
+                    // have maximized it meanwhile, and that WM_SIZE came while this handler was busy.
+                    let (width, height) = nv_win::client_size(self.hwnd);
+                    match Renderer::from_device(gpu, self.hwnd, width, height) {
                         Ok(renderer) => {
                             let mut app = App::new(
                                 self.hwnd,
@@ -1977,6 +2231,7 @@ impl Boot {
                                 self.loader,
                                 self.wake,
                                 folder,
+                                self.missing_file.take(),
                                 self.started,
                                 self.dpi,
                                 self.first,
@@ -2006,6 +2261,17 @@ impl Boot {
     }
 }
 
+/// What the command line asks to list: the path itself, or - when it is gone (a stale shortcut or recent entry) -
+/// its folder, so the other pictures are still there; the gone path comes back too, for the error card.
+fn list_target(arg: &Option<PathBuf>) -> (Option<PathBuf>, Option<PathBuf>) {
+    let missing = arg.as_ref().filter(|p| !p.exists()).cloned();
+    let list = match (arg, &missing) {
+        (Some(p), Some(_)) => p.parent().filter(|d| d.is_dir()).map(Path::to_path_buf).or_else(|| Some(p.clone())),
+        _ => arg.clone(),
+    };
+    (list, missing)
+}
+
 /// `--settings`: just the Settings window (no viewer).
 fn settings_only() {
     unsafe {
@@ -2028,6 +2294,12 @@ unsafe fn windows_com_init() -> bool {
 /// `--associate`: tick which formats Windows should offer to open with NuViewer, apply, then open Settings > Default apps.
 fn associate_dialog() {
     use nv_win::registry::{self, Layout};
+    if nv_win::package::file_types(nv_win::package::is_packaged()) == nv_win::package::FileTypes::StoreManaged {
+        // The package's manifest declares the types; writing HKCU would never be seen by Windows.
+        nv_win::shell::message(nv_core::i18n::t("store.file_types"));
+        nv_win::assoc::open_default_apps_settings();
+        return;
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let Some(chosen) = nv_win::assoc::choose(&registry::registered_exts(&Layout::real())) else { return };
     let (text, open_settings) = nv_win::assoc::apply_and_report(&exe, &chosen);
@@ -2040,6 +2312,12 @@ fn associate_dialog() {
 /// `--register` / `--unregister`: add or remove NuViewer from "Open with" and Default apps (current user only).
 fn file_associations(register: bool) {
     use nv_win::registry::{self, Layout};
+    if nv_win::package::file_types(nv_win::package::is_packaged()) == nv_win::package::FileTypes::StoreManaged {
+        // In a package HKCU is private to it: Windows would never see the registration.
+        nv_win::shell::message(nv_core::i18n::t("store.file_types"));
+        nv_win::assoc::open_default_apps_settings();
+        return;
+    }
     let exts: Vec<String> = nv_codecs::supported_extensions().iter().map(|e| format!(".{e}")).collect();
     let layout = Layout::real();
     let exe = std::env::current_exe().unwrap_or_default();
@@ -2074,6 +2352,11 @@ fn convert_cli(target: nv_core::quick::Target, args: &[std::ffi::OsString]) {
 /// `--explorer-menu` / `--remove-explorer-menu`: add or remove "Convert to PNG / JPG" in Explorer's right-click menu.
 fn explorer_menu(add: bool) {
     use nv_win::registry::Layout;
+    if nv_win::package::is_packaged() {
+        // The option is not offered in the Store version (its manifest owns the menu entries).
+        nv_win::shell::message(nv_core::i18n::t("store.explorer_menu"));
+        return;
+    }
     let exts: Vec<String> = nv_codecs::convertible_extensions().iter().map(|e| format!(".{e}")).collect();
     let layout = Layout::real();
     if add {
@@ -2155,6 +2438,7 @@ fn main() {
         return file_associations(false);
     }
     let arg: Option<PathBuf> = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(|a| nv_win::instance::absolute(Path::new(a)));
+    let (list_arg, missing_file) = list_target(&arg);
     let start_gallery = flag("--gallery");
     // Opening an archive or a bundle (from Explorer, say) goes to the gallery. "--new-window" asks for the viewer itself.
     if !flag("--new-window") && !flag("--from-gallery") && !flag("--slideshow") && arg.as_deref().is_some_and(|p| open_as_folder(p, flag("--windowed"))) {
@@ -2237,7 +2521,7 @@ fn main() {
     // 3. List and sort the folder on a thread too (thousands of files take a noticeable while).
     let (folder_tx, folder_rx) = mpsc::channel();
     {
-        let (wake, arg) = (wake.clone(), arg.clone());
+        let (wake, arg) = (wake.clone(), list_arg);
         let order = nv_core::Order { key: startup_settings.sort, descending: startup_settings.sort_desc, shuffle: shuffle_seed };
         std::thread::spawn(move || {
             let r = match &arg {
@@ -2262,6 +2546,7 @@ fn main() {
     }
     let arg_name = arg.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
+    let hwnd_after = hwnd_slot.clone(); // the window handle stays readable after `run` (the closure takes the other share)
     let result = nv_win::run("NuViewer", 1280, 800, start_fullscreen, move |hwnd, w, h| {
         hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
         let mut shell = Shell::Boot(Boot {
@@ -2271,6 +2556,7 @@ fn main() {
             wake,
             folder: None,
             folder_rx,
+            missing_file,
             early_request: is_file,
             arg_name,
             gpu_rx,
@@ -2308,7 +2594,16 @@ fn main() {
         let path = LAST_SEEN.lock().ok().and_then(|l| l.clone());
         // If the gallery was closed meanwhile, closing the viewer ends the program: it is not started again.
         let req = nv_win::instance::OpenRequest { path, gallery: true, from_gallery: false, enter: false };
+        // Esc, the menu's Quit and the like only end the message loop: the window still exists and is still in front,
+        // so the gallery can take its place. (The close box destroys the window first: Event::Close handed over.)
+        let viewer = WindowHandle(hwnd_after.load(Ordering::Acquire) as *mut std::ffi::c_void);
+        let gallery = nv_win::instance::visible_window(nv_win::instance::Program::Gallery);
         let _ = nv_win::instance::send_to(nv_win::instance::Program::Gallery, &req);
+        if let Some(g) = gallery {
+            if !viewer.is_invalid() {
+                nv_win::instance::hand_over(viewer, g);
+            }
+        }
     }
     // The decode statistics of this session (per format and stage) for whoever wants to look at them.
     nv_codecs::stats::save(&nv_codecs::stats::default_path());
@@ -2321,6 +2616,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_file_is_listed_from_its_folder() {
+        let dir = std::env::temp_dir().join(format!("nv-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("a.png");
+        std::fs::write(&present, b"x").unwrap();
+        // A file that is gone: its folder is listed (the other pictures), and it is remembered for the card.
+        let gone = dir.join("nope.jpg");
+        assert_eq!(list_target(&Some(gone.clone())), (Some(dir.clone()), Some(gone)));
+        // A file that is there is opened as itself.
+        assert_eq!(list_target(&Some(present.clone())), (Some(present), None));
+        // A folder is opened as itself.
+        assert_eq!(list_target(&Some(dir.clone())), (Some(dir.clone()), None));
+        // Nothing on the command line: nothing listed.
+        assert_eq!(list_target(&None), (None, None));
+        // The path and its folder both gone: it is still named (the window then says no images).
+        let nowhere = dir.join("no").join("such").join("x.png");
+        assert_eq!(list_target(&Some(nowhere.clone())), (Some(nowhere.clone()), Some(nowhere)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn view_lock_keeps_zoom_pan_and_base_mode_across_pictures() {
@@ -2352,25 +2669,47 @@ mod tests {
 
     #[test]
     fn gpu_limits_follow_the_card_and_the_settings() {
-        // 4 GB: the automatic values are 40% for the cache and 80% for compare's ceiling.
+        // 4 GB: the automatic values are 40% for the cache and 80% for compare's ceiling (Fast keeps them as they were).
         let vram = 4u64 << 30;
-        let (soft, hard) = gpu_limits(vram, 0, 0);
+        let (soft, hard) = gpu_limits(vram, MemoryUse::Fast, 0, 0);
         assert_eq!(soft, vram as usize / 10 * 4);
         assert_eq!(hard, vram as usize / 10 * 8);
         // 1 GB: the 768 MB floor wins over 40%, and compare's ceiling is capped 256 MB below the card.
-        let (soft, hard) = gpu_limits(1u64 << 30, 0, 0);
+        let (soft, hard) = gpu_limits(1u64 << 30, MemoryUse::Fast, 0, 0);
         assert_eq!(soft, GPU_BUDGET_MIN);
         assert_eq!(hard, GPU_BUDGET_MIN);
         // Overrides are clamped to [256 MB, VRAM - 256 MB]; compare never goes below the cache size.
-        assert_eq!(gpu_limits(vram, 1, 1), (256 * MB, 256 * MB));
-        assert_eq!(gpu_limits(vram, 5000, 9000), (vram as usize - 256 * MB, vram as usize - 256 * MB));
-        let (soft, hard) = gpu_limits(2u64 << 30, 2000, 0);
+        assert_eq!(gpu_limits(vram, MemoryUse::Custom, 1, 1), (256 * MB, 256 * MB));
+        assert_eq!(gpu_limits(vram, MemoryUse::Custom, 5000, 9000), (vram as usize - 256 * MB, vram as usize - 256 * MB));
+        let (soft, hard) = gpu_limits(2u64 << 30, MemoryUse::Custom, 2000, 0);
         assert_eq!(soft, 2usize * 1024 * MB - 256 * MB, "clamped to the card minus the reserve");
         assert!(hard >= soft);
         // Unknown memory: the old fixed bounds still give a usable pair.
-        let (soft, hard) = gpu_limits(0, 0, 0);
+        let (soft, hard) = gpu_limits(0, MemoryUse::Fast, 0, 0);
         assert_eq!(soft, GPU_BUDGET_MIN);
         assert!(hard >= soft);
+        // The memory choice lowers the cache: Low is 256 MB, Balanced at most 768 MB, Custom the user's MB.
+        assert_eq!(gpu_limits(vram, MemoryUse::Low, 0, 0).0, 256 * MB);
+        assert_eq!(gpu_limits(24u64 << 30, MemoryUse::Balanced, 0, 0).0, 768 * MB);
+        assert_eq!(gpu_limits(24u64 << 30, MemoryUse::Fast, 0, 0).0, GPU_BUDGET_MAX);
+        assert_eq!(gpu_limits(vram, MemoryUse::Custom, 512, 0).0, 512 * MB);
+        assert_eq!(gpu_limits(vram, MemoryUse::Custom, 0, 0), gpu_limits(vram, MemoryUse::Fast, 0, 0), "0 = automatic");
+        // The compare ceiling is not lowered with the cache: a pinned reference may still reach it.
+        assert!(gpu_limits(vram, MemoryUse::Low, 0, 0).1 >= 256 * MB);
+    }
+
+    #[test]
+    fn a_minimised_window_keeps_no_history() {
+        let b = 1024 * MB;
+        assert_eq!(history_share(MemoryUse::Low, b, false, false), 0);
+        assert_eq!(history_share(MemoryUse::Balanced, b, false, false), b / 4);
+        assert_eq!(history_share(MemoryUse::Custom, b, false, false), b / 4);
+        assert_eq!(history_share(MemoryUse::Fast, b, false, false), b / 2);
+        for mode in [MemoryUse::Low, MemoryUse::Balanced, MemoryUse::Fast, MemoryUse::Custom] {
+            assert_eq!(history_share(mode, b, true, false), 0, "{mode:?}: compare open gives the room to the reference");
+            assert_eq!(history_share(mode, b, false, true), 0, "{mode:?}: a minimised window keeps nothing but the picture on screen");
+            assert_eq!(history_share(mode, b, true, true), 0, "{mode:?}: both");
+        }
     }
 
     #[test]

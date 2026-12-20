@@ -12,5 +12,5 @@ licenses/ folder next to the binaries, and the corresponding source code is avai
 from the projects above and from MSYS2 (https://www.msys2.org/). Each supporting library
 keeps its own licence (mostly LGPL/BSD/MIT), also in licenses/.
 
-NuImporter uses this runtime only to capture pictures from PTP cameras; Canon cameras
-are captured through Canon's EDSDK instead. See third_party/gphoto2/README.md.
+NuImporter uses this runtime to capture pictures from PTP cameras. See
+third_party/gphoto2/README.md.

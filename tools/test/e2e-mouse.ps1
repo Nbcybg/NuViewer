@@ -10,6 +10,7 @@
 # real pointer, so it only runs if the viewer really is the foreground window and the pointer really moves; if
 # another program holds the focus or clips the cursor (many games do) it is skipped with a note, never forced.
 param([string]$Exe, [switch]$RealInput)
+. (Join-Path $PSScriptRoot 'job.ps1')   # every program this script starts is closed when it ends
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -256,7 +257,7 @@ try {
         Start-Sleep -Milliseconds 500
         Check 'choosing "Next picture" in the menu goes to c.png' ((Title) -like 'c.png*') (Title)
         Check 'the menu closed' (([In]::FindWindow('#32768', $null)) -eq [IntPtr]::Zero)
-    }
+    } else { Check 'block under $menu' $false 'the window, menu or file it waits for was missing' }
     [void][In]::PostMessage($script:win, 0x0205, [IntPtr]0, (Pack $cx $cy))
     $menu = Wait-Until { $m = [In]::FindWindow('#32768', $null); if ($m -ne [IntPtr]::Zero) { $m } } 3000
     if ($menu) {
@@ -295,6 +296,7 @@ try {
 }
 finally {
     if ($script:viewer -and -not $script:viewer.HasExited) { $script:viewer.Kill() }   # only the one this script started
+    Stop-Started   # anything else it started (interactive shell: no job object)
     Remove-Item $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip) -ForegroundColor $(if ($script:fail) { 'Red' } else { 'Green' })

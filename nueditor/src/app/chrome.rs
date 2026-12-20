@@ -7,6 +7,7 @@ use super::panel::{GROUP_COMPOSITION, TOOL_KINDS};
 use super::*;
 use nv_editor::recipe::Crop;
 use nv_win::menu::{self, Entry};
+use nv_win::menubar::Outcome;
 use view::Scope;
 
 pub const MENU_LABELS: [&str; 5] = ["&File", "&Edit", "&View", "&Tools", "&Help"];
@@ -72,8 +73,8 @@ pub const HELP: &[&str] = &[
     "          F fit  ·  1 2 4  100% 200% 400%  ·  Ctrl+0 fit  ·  S  A/B split  ·  C  show the original  ·  Tab  hide / show the panel",
     "Graphs:   the three scopes sit at the top of the panel (histogram, RGB parade, vector scope with the skin-tone line)  ·  Y  next graph  ·  X  false colour",
     "Crop:     R  or the Crop button  ·  drag on the picture for a new frame, drag the frame or its handles  ·  A  ratio  ·  Ctrl+drag a line to level  ·  Enter applies",
-    "          Composition (Rotate / Pitch / Yaw / Zoom / Fisheye) shows the whole picture with its outline and your crop frame  ·  \"Crop to the picture\" removes the empty corners",
-    "Tools:    W white balance picker  ·  G colour checker (click the chart's 4 outer corners)  ·  A auto white balance + tone  ·  K clone  J heal  M remove  P patch  E red-eye  ·  , . turn 45°  ·  H V flip  ·  I invert  ·  0 reset all",
+    "          Composition (Rotate / Pitch / Yaw / Zoom / Position / Fisheye) shows the whole picture with its outline and your crop frame  ·  \"Crop to the picture\" removes the empty corners",
+    "Tools:    W white balance picker  ·  K colour picker  ·  G colour checker (click the chart's 4 outer corners)  ·  A auto white balance + tone  ·  L clone  J heal  M remove  P patch  E red-eye  ·  , . turn 45°  ·  H V flip  ·  I invert  ·  0 reset all",
     "Panel:    drag a slider  ·  wheel over it  ·  right-click a slider  back to its default  ·  double click  as it was before the last save  ·  triple click  zero  ·  right-click a header  resets the group",
     "Keep:     Ctrl+S  save the way Settings says  ·  Ctrl+Shift+S  save a copy  ·  Ctrl+Z / Ctrl+Y  undo / redo  ·  Ctrl+Alt+Z  bring back a burned-in original",
     "Leave:    Esc  asks how to keep your edits (pair file / new file / burn in / discard) and goes back to where you came from",
@@ -281,11 +282,21 @@ impl App {
         ]
     }
 
-    pub(super) fn open_menu(&mut self, i: usize) {
-        let entries = self.menu_entries(i);
-        invalidate(self.hwnd);
-        if let Some(id) = self.menubar.run(self.hwnd, i, &entries) {
-            self.command(id);
+    pub(super) fn open_menu(&mut self, mut i: usize) {
+        loop {
+            let entries = self.menu_entries(i);
+            self.menubar.mark_open(i);
+            // An invalidate is not served while this handler is busy: draw the frame with the open title now.
+            self.draw();
+            match self.menubar.run(self.hwnd, i, &entries) {
+                // The pointer moved onto another title: show that menu at once.
+                Outcome::Switch(j) => i = j,
+                Outcome::Picked(id) => {
+                    self.command(id);
+                    break;
+                }
+                Outcome::Closed => break,
+            }
         }
         invalidate(self.hwnd);
     }

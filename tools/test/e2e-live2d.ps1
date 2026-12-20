@@ -51,7 +51,7 @@ if ($t -match 'list=([\d,]+) row_h=([\d.]+)') {
 [void][In]::PostMessage($script:win, 0x8001, [IntPtr](0x53 -bor (3 -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds 1500
 $saved = Get-ChildItem $work -Filter '*.png' | Where-Object { $_.Name -ne 'tex.png' } | Select-Object -First 1
 Check 'the snapshot is saved as a PNG next to the model' ($null -ne $saved)
-if ($saved) { $bm = [System.Drawing.Bitmap]::FromFile($saved.FullName); Check 'and its corner is transparent' ($bm.GetPixel(1, 1).A -eq 0); $bm.Dispose() }
+if ($saved) { $bm = [System.Drawing.Bitmap]::FromFile($saved.FullName); Check 'and its corner is transparent' ($bm.GetPixel(1, 1).A -eq 0); $bm.Dispose() } else { Check 'and its corner is transparent' $false 'did not run: $saved' }
 Close-Viewer
 Write-Host "== without the Core =="
 $env:NUVIEWER_CUBISM_CORE = (Join-Path $work 'nowhere.dll')
@@ -62,6 +62,7 @@ $script:Exe = Join-Path $work 'bin\nuviewer.exe'
 if (Open-Viewer $file @('--windowed')) { Start-Sleep -Milliseconds 800 }
 Check 'with no Core the viewer says how to get it' ((Title) -match 'Live2DCubismCore|cannot open') (Title)
 Close-Viewer
+Stop-Started
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 if ($script:fail -gt 0) { exit 1 }

@@ -30,6 +30,12 @@ pub fn settings_written() -> Option<std::time::SystemTime> {
     std::fs::metadata(Settings::path()).and_then(|m| m.modified()).ok()
 }
 
+/// The files of a copy or move that are not already in `dest`: a collection or a search gathers files from many
+/// folders, so each file's own folder decides (not the listing's).
+pub fn transfer_targets(paths: Vec<PathBuf>, dest: &Path) -> Vec<PathBuf> {
+    paths.into_iter().filter(|p| p.parent().map(|d| !same_dir(d, dest)).unwrap_or(true)).collect()
+}
+
 /// The viewer's executable: next to this one.
 pub fn viewer_exe() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("NUVIEWER_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
@@ -726,6 +732,10 @@ impl App {
             Ok(child) => {
                 self.viewer_started = true;
                 nv_win::instance::allow_foreground(child.id());
+                // A viewer that is already up takes the front now (the new process only forwards the request to it).
+                if let Some(v) = nv_win::instance::visible_window(nv_win::instance::Program::Viewer) {
+                    nv_win::instance::hand_over(self.hwnd, v);
+                }
             }
             Err(e) => self.toast(nv_text::tf("toast.start_viewer_failed", &[&e])),
         }
@@ -777,6 +787,10 @@ impl App {
             Ok(child) => {
                 self.editor_started = true;
                 nv_win::instance::allow_foreground(child.id());
+                // An editor that is already up takes the front now (the new process only forwards the request).
+                if let Some(e) = nv_win::instance::visible_window(nv_win::instance::Program::Editor) {
+                    nv_win::instance::hand_over(self.hwnd, e);
+                }
             }
             Err(e) => self.toast(nv_text::tf("toast.editor_start_failed", &[&e])),
         }
@@ -865,7 +879,7 @@ impl App {
         nv_win::invalidate(self.hwnd);
     }
 
-    /// Tools > Import photos…: NuImporter (a mock-up for now) next to this program.
+    /// Tools > Import photos…: NuImporter next to this program.
     pub fn launch_importer(&mut self) {
         let Some(exe) = std::env::current_exe().ok().map(|e| e.with_file_name("nuimporter.exe")).filter(|p| p.is_file()) else {
             self.toast("NuImporter isn't installed next to NuGallery");
@@ -874,7 +888,13 @@ impl App {
         nv_win::remember_window(self.hwnd);
         let into = self.real_dir().unwrap_or_else(|| self.listing.dir.clone());
         match std::process::Command::new(exe).arg("--from").arg("gallery").arg("--into").arg(into).spawn() {
-            Ok(child) => nv_win::instance::allow_foreground(child.id()),
+            Ok(child) => {
+                nv_win::instance::allow_foreground(child.id());
+                // An importer that is already up takes the front now (the new process only forwards the request).
+                if let Some(i) = nv_win::instance::visible_window(nv_win::instance::Program::Importer) {
+                    nv_win::instance::hand_over(self.hwnd, i);
+                }
+            }
             Err(e) => self.toast(nv_text::tf("toast.start_importer_failed", &[&e])),
         }
     }
@@ -999,6 +1019,8 @@ impl App {
                 // Renaming the folder the view is in (or above): the view follows it.
                 match crate::treeui::renamed_view(&self.listing.dir, &path, &new) {
                     Some(now) => self.go(now, Vec::new(), false),
+                    // A hit renamed in a search: its line follows instead of running the whole search again.
+                    None if self.listing.is_search() => self.rename_hit(&path, &new),
                     None => self.refresh(vec![new]),
                 }
             }
@@ -1012,6 +1034,11 @@ impl App {
     pub fn new_folder(&mut self) {
         if self.listing.is_collection() {
             self.toast("A collection has no folder of its own: open a folder to make one");
+            return;
+        }
+        if self.listing.is_search() {
+            // The hits come from many folders: which one would the new folder go in?
+            self.toast("A search has no folder of its own: open one to make a folder");
             return;
         }
         let dir = self.listing.dir.clone();
@@ -1313,12 +1340,17 @@ impl App {
             self.toast("Paste works in a folder: a collection only gathers paths");
             return;
         }
+        if self.listing.is_search() {
+            // A search lists files from many folders: there is no one folder to paste into.
+            self.toast("Paste works in a folder: open one first");
+            return;
+        }
         let dir = self.listing.dir.clone();
         self.paste_into(dir);
     }
 
     pub fn transfer_selected(&mut self, mv: bool) {
-        let paths = self.picked_paths();
+        let mut paths = self.picked_paths();
         if paths.is_empty() {
             return;
         }
@@ -1326,7 +1358,15 @@ impl App {
         let here = self.real_dir();
         let Some(dest) = shell::pick_folder(self.hwnd, title, self.last_dest.as_deref().or(here.as_deref())) else { return };
         self.last_dest = Some(dest.clone());
-        if !self.listing.is_collection() && same_dir(&dest, &self.listing.dir) {
+        if self.listing.is_collection() || self.listing.is_search() {
+            // Files from many folders: the ones already in the destination are skipped, and only when that is all
+            // of them is there nothing to do.
+            paths = transfer_targets(paths, &dest);
+            if paths.is_empty() {
+                self.toast("That is the folder you are in");
+                return;
+            }
+        } else if same_dir(&dest, &self.listing.dir) {
             self.toast("That is the folder you are in");
             return;
         }
@@ -1338,14 +1378,11 @@ impl App {
                 self.toast(done);
                 self.tree_reload(&dest);
                 if mv {
-                    if self.listing.is_collection() {
-                        // The files came from many folders: each one's tree row may need a fresh look.
-                        for p in paths.iter().filter_map(|p| p.parent()) {
-                            self.tree_reload(p);
-                        }
-                    } else {
-                        let from = self.listing.dir.clone();
-                        self.tree_reload(&from);
+                    // Every folder a file came from (a collection or a search gathers them from many).
+                    let mut from: Vec<PathBuf> = paths.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+                    from.dedup();
+                    for p in from {
+                        self.tree_reload(&p);
                     }
                 }
                 self.refresh(Vec::new());
@@ -1388,7 +1425,8 @@ impl App {
     /// The pointer left an item with the button down: drag the selected files out to Explorer or another program.
     pub fn start_drag(&mut self) {
         let paths = self.picked_paths();
-        if paths.is_empty() || (!self.listing.is_collection() && paths.iter().any(|p| p.parent().map(|d| !same_dir(d, &self.listing.dir)).unwrap_or(true))) {
+        // A collection gathers files from many folders (and so does a search): their paths do not share listing.dir.
+        if paths.is_empty() || (!self.listing.is_collection() && !self.listing.is_search() && paths.iter().any(|p| p.parent().map(|d| !same_dir(d, &self.listing.dir)).unwrap_or(true))) {
             return;
         }
         nv_win::release_capture();
@@ -2432,6 +2470,14 @@ mod tests {
         assert!(src.is_file(), "the original is untouched");
         assert!(fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")), "no .part left anywhere");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_hit_of_a_subfolder_can_move_into_the_start_folder() {
+        let from_sub = PathBuf::from(r"C:\root\sub\a.jpg");
+        let in_root = PathBuf::from(r"C:\root\b.jpg");
+        assert_eq!(transfer_targets(vec![from_sub.clone(), in_root], Path::new(r"C:\root")), vec![from_sub], "only the one already there is skipped");
+        assert!(transfer_targets(vec![PathBuf::from(r"C:\root\c.jpg")], Path::new(r"C:\root")).is_empty(), "all already there: nothing to do");
     }
 
     fn flate2_crc(kind: &[u8], data: &[u8]) -> u32 {

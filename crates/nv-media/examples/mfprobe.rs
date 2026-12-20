@@ -12,7 +12,7 @@ fn main() {
     let path = std::path::Path::new(path);
     let t = Instant::now();
     let info = nv_media::probe(path);
-    println!("probe: {:.1} ms -> {:?}", t.elapsed().as_secs_f64() * 1000.0, info.as_ref().map(|i| (i.duration_ms, i.width, i.height, i.fps, i.has_video, i.has_audio)).map_err(|e| e.clone()));
+    println!("probe: {:.1} ms -> {:?}", t.elapsed().as_secs_f64() * 1000.0, info.as_ref().map(|i| (i.duration_ms, i.width, i.height, i.fps, i.has_video, i.has_audio, &i.codec)).map_err(|e| e.clone()));
     let t = Instant::now();
     match nv_media::poster_frame(path) {
         Ok(f) => println!("poster frame: {:.1} ms, {}x{}", t.elapsed().as_secs_f64() * 1000.0, f.width, f.height),

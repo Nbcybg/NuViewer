@@ -24,7 +24,7 @@ pub fn is_implemented(i: usize) -> bool {
     use P::*;
     const DONE: &[P] = &[
         Temp, Tint, ShiftShadowsA, ShiftShadowsB, ShiftHighlightsA, ShiftHighlightsB, Exposure, Brightness, Contrast, Highlights, Midtones, Shadows, Whites, Blacks, Gamma, Saturation, Vibrance, Hue, Vignette, VignetteMid, VignetteFeather,
-        Angle, Pitch, Yaw, Zoom, Fisheye, Sharpen, SharpenRadius, Clarity, Bloom, BloomThreshold, BloomRadius, SkinSmooth, LutStrength, NoiseLuma, NoiseChroma, Grain, GrainSize, GrainRough, GrainColor, FilmBlur,
+        Angle, Pitch, Yaw, Zoom, ShiftX, ShiftY, Fisheye, FisheyeCx, FisheyeCy, Sharpen, SharpenRadius, Clarity, Bloom, BloomThreshold, BloomRadius, SkinSmooth, LutStrength, NoiseLuma, NoiseChroma, Grain, GrainSize, GrainRough, GrainColor, FilmBlur,
     ];
     DONE.iter().any(|p| *p as usize == i)
 }
@@ -507,10 +507,10 @@ pub fn apply_geometry(src: &Pixels, recipe: &Recipe) -> Pixels {
         cur = raster::flip_vertical(&cur);
     }
     if !recipe.perspective_identity() {
-        cur = raster::perspective(&cur, recipe.get(P::Pitch), recipe.get(P::Yaw), recipe.get(P::Zoom));
+        cur = raster::perspective(&cur, recipe.get(P::Pitch), recipe.get(P::Yaw), recipe.get(P::Zoom), recipe.get(P::ShiftX), recipe.get(P::ShiftY));
     }
     if !recipe.fisheye_identity() {
-        cur = raster::fisheye(&cur, recipe.get(P::Fisheye));
+        cur = raster::fisheye(&cur, recipe.get(P::Fisheye), recipe.get(P::FisheyeCx), recipe.get(P::FisheyeCy));
     }
     if let Some(c) = recipe.crop {
         let (w, h) = (cur.w as f32, cur.h as f32);
@@ -567,7 +567,8 @@ pub fn source_to_display(r: &Recipe, w: u32, h: u32, sx: f32, sy: f32) -> (f32, 
 }
 
 /// Where the four corners of the original picture (top-left, top-right, bottom-right, bottom-left) are on the canvas the
-/// geometry makes *before* the crop: turned, flipped, tipped (Pitch / Yaw / Zoom) and bent (Fisheye), as 0..1 of that canvas. This is the
+/// geometry makes *before* the crop: turned, flipped, tipped (Pitch / Yaw / Zoom / Position) and bent (Fisheye around its
+/// centre), as 0..1 of that canvas. This is the
 /// picture's extent: the editor draws it so the empty corners a turn or a tilt leaves are visible, and the crop is judged
 /// against it. A corner that the tilt throws behind the camera comes back as None.
 pub fn extent_quad(r: &Recipe, w: u32, h: u32) -> [Option<(f32, f32)>; 4] {
@@ -586,12 +587,12 @@ pub fn extent_quad(r: &Recipe, w: u32, h: u32) -> [Option<(f32, f32)>; 4] {
             cy = rhf - cy;
         }
         if !r.perspective_identity() {
-            let (x, y) = raster::perspective_forward(rw, rh, r.get(P::Pitch), r.get(P::Yaw), r.get(P::Zoom), cx, cy)?;
+            let (x, y) = raster::perspective_forward(rw, rh, r.get(P::Pitch), r.get(P::Yaw), r.get(P::Zoom), r.get(P::ShiftX), r.get(P::ShiftY), cx, cy)?;
             cx = x;
             cy = y;
         }
         if !r.fisheye_identity() {
-            let (x, y) = raster::fisheye_forward(rw, rh, r.get(P::Fisheye), cx, cy);
+            let (x, y) = raster::fisheye_forward(rw, rh, r.get(P::Fisheye), r.get(P::FisheyeCx), r.get(P::FisheyeCy), cx, cy);
             cx = x;
             cy = y;
         }
@@ -714,6 +715,23 @@ mod tests {
         let mut r = Recipe::default();
         r.set(P::Gamma, 2.0);
         assert!(render(&p, &r).rgba[64 * 4] > 64);
+    }
+
+    #[test]
+    fn gamma_zero_or_negative_leaves_a_usable_picture() {
+        let p = solid(4, 4, [128, 128, 128]);
+        let mut floor = Recipe::default();
+        floor.set(P::Gamma, crate::recipe::GAMMA_MIN);
+        let want = render(&p, &floor);
+        for g in [0.0, -1.0] {
+            let mut r = Recipe::default();
+            r.set(P::Gamma, g);
+            let t = tone_tables(&r).expect("gamma is an edit");
+            assert!(t.iter().flatten().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "gamma {g}: a table value is NaN or infinite");
+            let out = render(&p, &r);
+            assert_eq!(out, want, "gamma {g} is the minimum, nothing more extreme");
+            assert!(out.rgba.iter().step_by(4).all(|&c| c > 0), "gamma {g}: the picture is not black");
+        }
     }
 
     #[test]

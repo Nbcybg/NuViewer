@@ -98,6 +98,7 @@ try {
     Check 'a different-sized reference is not drawn' ($small.G -gt 150 -and $small.B -lt 100) "rgb $($small.R),$($small.G),$($small.B)"
     Key-Mods 0x50 3
 } finally {
+    Stop-Started
     Close-Viewer
 }
 

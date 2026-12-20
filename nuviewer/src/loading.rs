@@ -227,31 +227,45 @@ impl App {
     }
 
     /// The picture the user asked for could not be opened: say so on the picture area, with its error code (`errors`),
-    /// the decoder's own words and what to try. Without this a failed file left the old picture or an empty window up.
+    /// the decoder's own words and what to try. A file asked for on the command line that is not there gets the same
+    /// card ("Not found"), while the rest of its folder is listed and can be reached with Next / Previous. Without this
+    /// a failed file left the old picture or an empty window up.
     pub fn draw_error(&mut self) {
         if self.mode != Mode::Viewer || self.folder.files.is_empty() {
             return;
         }
         let id = self.id_at(self.folder.index);
-        let Some(msg) = self.failed.get(&id).cloned() else { return };
+        let mut lines = Vec::new();
+        if let Some(msg) = self.failed.get(&id).cloned() {
+            let code = nv_codecs::errors::code_of(&msg).unwrap_or(9999);
+            let info = nv_codecs::errors::info(code);
+            lines.push(nv_text::tf("viewer.cant_open", &[&clip(&file_name_of(&self.folder.files[self.folder.index]), 56)]));
+            lines.push(String::new());
+            lines.push(format!("{}  {}", nv_codecs::errors::label(code), nv_text::tr(info.map(|i| i.title).unwrap_or("Unexpected error"))));
+            lines.push(String::new());
+            lines.push(nv_text::tf("viewer.decoder_said", &[&clip(nv_codecs::errors::plain(&msg), 84)]));
+            if let Some(i) = info {
+                lines.push(String::new());
+                lines.extend(wrap(&nv_text::tr(i.advice), 76));
+            }
+        } else if let Some(p) = self.missing_file.clone() {
+            if self.current_loading() {
+                return; // the first picture is still coming: the loading panel speaks first, the card follows
+            }
+            lines.push(nv_text::tf("viewer.cant_open", &[&clip(&file_name_of(&p), 56)]));
+            lines.push(String::new());
+            lines.push(nv_text::tf("toast.not_found", &[&clip(&p.display().to_string(), 84)]));
+        } else {
+            return;
+        }
         let (w, h) = self.renderer.size();
         let (w, h) = (w as f32, h as f32);
         let d = self.gallery.dpi;
         if self.renderer.image_size().is_some() {
             let _ = self.renderer.fill_rect([0.0, 0.0, w, h], srgb(0x000000, 0.7));
         }
-        let code = nv_codecs::errors::code_of(&msg).unwrap_or(9999);
-        let info = nv_codecs::errors::info(code);
-        let mut lines = vec![nv_text::tf("viewer.cant_open", &[&clip(&file_name_of(&self.folder.files[self.folder.index]), 56)]), String::new()];
-        lines.push(format!("{}  {}", nv_codecs::errors::label(code), nv_text::tr(info.map(|i| i.title).unwrap_or("Unexpected error"))));
         lines.push(String::new());
-        lines.push(nv_text::tf("viewer.decoder_said", &[&clip(nv_codecs::errors::plain(&msg), 84)]));
-        if let Some(i) = info {
-            lines.push(String::new());
-            lines.extend(wrap(&nv_text::tr(i.advice), 76));
-        }
-        lines.push(String::new());
-        lines.push(nv_text::t("Next / Previous carry on  ·  I  info  ·  codes are listed in docs/error-codes.md").to_string());
+        lines.push(self.error_card_hint());
         let Some((key, tw, th)) = self.overlay(&lines) else { return };
         let pad = 10.0 * d;
         let (pw, ph) = (tw.max(380.0 * d) + 2.0 * pad, th + 2.0 * pad);
@@ -259,6 +273,18 @@ impl App {
         let _ = self.renderer.fill_rect([x, y, x + pw, y + ph], ui::panel(0.94));
         let _ = self.renderer.fill_rect([x, y, x + 4.0 * d, y + ph], ui::error(1.0));
         let _ = self.renderer.draw_overlay(key, x + pad, y + pad, ui::text(1.0));
+    }
+
+    /// The last line of an error card: what still works, and where the error codes are written down - only when that
+    /// file really is next to the program (the package ships `docs\error-codes.md`; a build folder has no such file,
+    /// and pointing at it anyway was the bug).
+    fn error_card_hint(&self) -> String {
+        let mut hint = nv_text::tr("Next / Previous carry on  ·  I  info").into_owned();
+        if error_codes_path().is_some() {
+            hint.push_str("  ·  ");
+            hint.push_str(&nv_text::tr("error codes: docs\\error-codes.md in the program folder"));
+        }
+        hint
     }
 
     /// Bottom-right readout of the drive's read / write speed (the setting / `D`). Called from `draw_hud`.
@@ -276,5 +302,34 @@ impl App {
             let _ = self.renderer.fill_rect([x, y, x + tw, y + th], ui::panel(0.8));
             let _ = self.renderer.draw_overlay(key, x, y, hot);
         }
+    }
+}
+
+/// `docs\error-codes.md` next to the program, if the package put it there.
+fn error_codes_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    error_codes_path_in(exe.parent()?)
+}
+
+/// The same, for a given program folder (the test makes one).
+fn error_codes_path_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let p = dir.join("docs").join("error-codes.md");
+    p.is_file().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_codes_reference_is_only_there_when_the_file_is() {
+        let dir = std::env::temp_dir().join(format!("nv-error-codes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        // A build folder: no docs\error-codes.md, so the card must not point at it.
+        assert_eq!(error_codes_path_in(&dir), None);
+        std::fs::write(dir.join("docs").join("error-codes.md"), "# codes").unwrap();
+        assert_eq!(error_codes_path_in(&dir), Some(dir.join("docs").join("error-codes.md")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -43,7 +43,7 @@ try {
     function GT { $gp.Refresh(); $gp.MainWindowTitle }
     function Inject([int]$vk, [int]$mods = 0, [int]$wait = 500) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
     function Typed([string]$s) { foreach ($c in $s.ToCharArray()) { [void][In]::PostMessage($script:win, 0x0102, [IntPtr][int]$c, [IntPtr]::Zero); Start-Sleep -Milliseconds 40 }; Start-Sleep -Milliseconds 200 }
-    function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+    function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
     function Search([string]$text) { Inject 0x46 1 300; Typed $text; Inject 0x0D 700 }   # Ctrl+F, text, Enter
     function Select-First-Named([string]$name) { Search $name; Inject 0x24 0 300 }       # the search shows only that file; Home puts the cursor on it
     function Clear-Search { Inject 0x1B 0 300; Inject 0x1B 0 300 }
@@ -99,11 +99,58 @@ try {
             if ($f2) { Set-Edit $f2 10 'Secret1'; Press $f2 1 }
             Start-Sleep -Milliseconds 2500
             Check 'the right password opens it with 4 pictures' ((GT) -like '*locked.zip*' -and (Items) -eq 4) (GT)
-        }
+        } else { Check 'a wrong password asks again' $false 'did not run: $f' }
     } else { Skip '7z and password archives' '7-Zip is not installed here' }
+
+    Write-Host "`n[6] Several archives selected: each one is unpacked (one at a time)"
+    $multi = Join-Path $root 'multi'
+    New-Item -ItemType Directory $multi | Out-Null
+    foreach ($n in 1..3) {
+        $src = Join-Path $root "m$n-src"; New-Item -ItemType Directory $src | Out-Null
+        Make-Picture (Join-Path $src "a$n.png") 120 90 30
+        Make-Picture (Join-Path $src "b$n.png") 120 90 30
+        Compress-Archive -Path "$src\*" -DestinationPath (Join-Path $multi "m$n.zip")
+    }
+    Inject 0x4C 1 200
+    Typed $multi
+    Inject 0x0D 0 1200
+    Check 'the folder of 3 zips opens' ((Items) -eq 3) (GT)
+    Inject 0x41 1 300      # Ctrl+A: all three
+    Inject 0xFFF8 0 800    # Unpack here
+    $done = Wait-Until { (Test-Path "$multi\m1\a1.png") -and (Test-Path "$multi\m2\a2.png") -and (Test-Path "$multi\m3\a3.png") } 25000
+    Check 'all three zips were unpacked, each into its own folder' ([bool]$done) ((Get-ChildItem $multi -Directory).Name -join ',')
+    foreach ($n in 1..3) {
+        $c = @(Get-ChildItem "$multi\m$n" -File).Count
+        Check "m$n has both pictures" ($c -eq 2) "files=$c"
+    }
+
+    if ($have7z) {
+        Write-Host "`n[7] A locked archive in the middle: cancelling its password goes on with the rest"
+        $lock = Join-Path $root 'locked_multi'
+        New-Item -ItemType Directory $lock | Out-Null
+        foreach ($n in 1..3) {
+            $src = Join-Path $root "l$n-src"; New-Item -ItemType Directory $src | Out-Null
+            Make-Picture (Join-Path $src "x$n.png") 120 90 30
+            if ($n -eq 2) { & $sz a -tzip -pSecret1 -mem=ZipCrypto (Join-Path $lock "l$n.zip") "$src\*" | Out-Null }
+            else { Compress-Archive -Path "$src\*" -DestinationPath (Join-Path $lock "l$n.zip") }
+        }
+        Inject 0x4C 1 200
+        Typed $lock
+        Inject 0x0D 0 1200
+        Check 'the folder of 3 zips opens again' ((Items) -eq 3) (GT)
+        Inject 0x41 1 300
+        Inject 0xFFF8 0 800
+        $f = Form-Wait
+        Check 'the locked one asks for its password' ($null -ne $f)
+        if ($f) { Press $f 2 }   # Cancel: this one is given up, the queue goes on
+        $done = Wait-Until { (Test-Path "$lock\l1\x1.png") -and (Test-Path "$lock\l3\x3.png") } 25000
+        Check 'the archive after the cancelled one was still unpacked' ([bool]$done) ((Get-ChildItem $lock -Directory).Name -join ',')
+        Check 'the cancelled archive made no folder' (-not (Test-Path "$lock\l2")) ((Get-ChildItem $lock).Name -join ',')
+    } else { Skip 'the locked archive in a queue' '7-Zip is not installed here' }
 }
 finally {
     if (-not $gp.HasExited) { $gp.Kill() }
+    Stop-Started
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host "`n$script:pass passed, $script:fail failed, $script:skip skipped"

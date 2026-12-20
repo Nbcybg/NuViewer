@@ -117,6 +117,7 @@ try {
     Check 'the next spread enters the CBZ instead of skipping it as a folder page' ($null -ne $entered) (Title)
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:NUVIEWER_SETTINGS = $oldSettings
     Remove-Item -Recurse -Force $sandbox -ErrorAction SilentlyContinue

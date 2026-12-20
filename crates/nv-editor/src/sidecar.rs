@@ -8,7 +8,7 @@
 //! nuedit version="1" source="IMG_0001.jpg" width="6240" height="4160" size="16384000" mtime="1731600000"
 //! light exposure="0.5" contrast="12"
 //! curve channel="master" points="0,0 0.25,0.2 1,1"
-//! retouch kind="clone" radius="0.01" source="0.3,0.4" points="0.5,0.5 0.51,0.5"
+//! retouch kind="clone" radius="0.01" feather="0.5" source="0.3,0.4" points="0.5,0.5 0.51,0.5"
 //! ```
 //!
 //! Lines starting with `#` are comments. Unknown lines and keys are ignored (so a newer file still opens), missing ones keep
@@ -164,7 +164,14 @@ pub fn to_text(r: &Recipe, src: &Source) -> String {
         out.push_str(&format!("crop x=\"{}\" y=\"{}\" w=\"{}\" h=\"{}\"\n", num(c.x), num(c.y), num(c.w), num(c.h)));
     }
     for s in &r.retouch {
-        out.push_str(&format!("retouch kind=\"{}\" radius=\"{}\"", s.kind.key(), num(s.radius)));
+        out.push_str(&format!("retouch kind=\"{}\" radius=\"{}\" feather=\"{}\"", s.kind.key(), num(s.radius), num(s.feather)));
+        // 1 is the old behaviour, so it is left out and a file without the key reads the same.
+        if s.opacity < 1.0 {
+            out.push_str(&format!(" opacity=\"{}\"", num(s.opacity)));
+        }
+        if !s.on {
+            out.push_str(" on=\"0\"");
+        }
         if let Some((x, y)) = s.source {
             out.push_str(&format!(" source=\"{},{}\"", num(x), num(y)));
         }
@@ -355,6 +362,11 @@ pub fn from_text(text: &str) -> Result<(Recipe, Source), String> {
                     r.retouch.push(Retouch {
                         kind,
                         radius: e.get("radius").and_then(parse_f).unwrap_or(0.01),
+                        // A file from before feathering: the brush's old fixed soft edge.
+                        feather: e.get("feather").and_then(parse_f).map(|v| v.clamp(0.0, 1.0)).unwrap_or(OLD_RETOUCH_FEATHER),
+                        // A file from before opacity: the stroke paints fully.
+                        opacity: e.get("opacity").and_then(parse_f).map(|v| v.clamp(0.0, 1.0)).unwrap_or(1.0),
+                        on: !matches!(e.get("on"), Some("0") | Some("false")),
                         source: e.get("source").and_then(parse_pair),
                         points: parse_pairs(e.get("points").unwrap_or("")),
                     });
@@ -411,8 +423,8 @@ mod tests {
         r.curves.b.set_point(0.5, 0.6);
         r.hue_wheel[3] = Band { hue: 10.0, sat: -20.0, lum: 5.0 };
         r.crop = Some(Crop { x: 0.1, y: 0.2, w: 0.5, h: 0.6 });
-        r.retouch.push(Retouch { kind: RetouchKind::Clone, radius: 0.02, source: Some((0.3, 0.4)), points: vec![(0.5, 0.5), (0.51, 0.5)] });
-        r.retouch.push(Retouch { kind: RetouchKind::RedEye, radius: 0.005, source: None, points: vec![(0.2, 0.2)] });
+        r.retouch.push(Retouch { kind: RetouchKind::Clone, radius: 0.02, feather: 0.3, opacity: 0.6, on: true, source: Some((0.3, 0.4)), points: vec![(0.5, 0.5), (0.51, 0.5)] });
+        r.retouch.push(Retouch { kind: RetouchKind::RedEye, radius: 0.005, feather: 0.0, opacity: 1.0, on: false, source: None, points: vec![(0.2, 0.2)] });
         r.lut = Some("C:\\luts\\a & b \"film\".cube".to_string());
         r.auto = AutoMode::Tone;
         r
@@ -476,6 +488,56 @@ mod tests {
         assert_eq!(back, r);
         assert_eq!(back.get(P::Fisheye), -60.0);
         assert!(!back.is_identity());
+    }
+
+    #[test]
+    fn retouch_feather_and_on_survive_and_old_lines_keep_the_old_look() {
+        // A pair file from before feather / on: the brush's old fixed edge, and the stroke is on.
+        let text = "nuedit version=\"1\"\nretouch kind=\"heal\" radius=\"0.02\" source=\"0.3,0.4\" points=\"0.5,0.5\"\n";
+        let (r, _) = from_text(text).unwrap();
+        assert_eq!(r.retouch.len(), 1);
+        assert_eq!(r.retouch[0].feather, OLD_RETOUCH_FEATHER);
+        assert!(r.retouch[0].on);
+        // Both are written when set (on="0" only for an off stroke) and read back.
+        let mut s = r.retouch[0].clone();
+        s.feather = 0.2;
+        s.on = false;
+        let mut q = Recipe::default();
+        q.retouch.push(s);
+        let t = to_text(&q, &Source::default());
+        assert!(t.contains("feather=\"0.2\"") && t.contains("on=\"0\""), "{t}");
+        let (back, _) = from_text(&t).unwrap();
+        assert_eq!(back.retouch, q.retouch);
+        q.retouch[0].on = true;
+        let t = to_text(&q, &Source::default());
+        assert!(!t.contains(" on="), "{t}"); // with the space: "version=" holds "on=" too
+        // Garbage falls back to the old look instead of breaking the file.
+        let (g, _) = from_text("nuedit\nretouch kind=\"heal\" feather=\"abc\" on=\"1\" points=\"0.5,0.5\"\n").unwrap();
+        assert_eq!(g.retouch[0].feather, OLD_RETOUCH_FEATHER);
+        assert!(g.retouch[0].on);
+    }
+
+    #[test]
+    fn retouch_opacity_round_trips_and_old_lines_read_full() {
+        // A pair file from before opacity: the stroke paints fully, and a full stroke writes no key (so old files stay short).
+        let text = "nuedit version=\"1\"\nretouch kind=\"heal\" radius=\"0.02\" feather=\"0.5\" points=\"0.5,0.5\"\n";
+        let (r, _) = from_text(text).unwrap();
+        assert_eq!(r.retouch[0].opacity, 1.0);
+        assert!(!to_text(&r, &Source::default()).contains("opacity="), "1 is not written");
+        // Below 1 it is written and read back.
+        let mut q = r.clone();
+        q.retouch[0].opacity = 0.35;
+        let t = to_text(&q, &Source::default());
+        assert!(t.contains("opacity=\"0.35\""), "{t}");
+        let (back, _) = from_text(&t).unwrap();
+        assert_eq!(back.retouch, q.retouch);
+        // Garbage is the old look, a value beyond 0..1 is held inside it.
+        let (g, _) = from_text("nuedit\nretouch kind=\"heal\" opacity=\"abc\" points=\"0.5,0.5\"\n").unwrap();
+        assert_eq!(g.retouch[0].opacity, 1.0);
+        let (g, _) = from_text("nuedit\nretouch kind=\"heal\" opacity=\"7\" points=\"0.5,0.5\"\n").unwrap();
+        assert_eq!(g.retouch[0].opacity, 1.0);
+        let (g, _) = from_text("nuedit\nretouch kind=\"heal\" opacity=\"-2\" points=\"0.5,0.5\"\n").unwrap();
+        assert_eq!(g.retouch[0].opacity, 0.0);
     }
 
     #[test]

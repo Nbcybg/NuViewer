@@ -182,6 +182,17 @@ impl Renderer {
 
     /// Put the atlas pages of a skeleton on the GPU (premultiplied, with a full mip chain). Replaces the pages of the one before.
     pub fn spine_set_atlas(&mut self, key: u64, pages: &[Option<SpinePage>]) -> Result<(), String> {
+        if self.is_lost() {
+            return Err("the graphics device was lost".into());
+        }
+        let r = self.spine_set_atlas_now(key, pages);
+        if r.is_err() {
+            self.check_device_removed();
+        }
+        r
+    }
+
+    fn spine_set_atlas_now(&mut self, key: u64, pages: &[Option<SpinePage>]) -> Result<(), String> {
         self.spine_gpu()?;
         let mut views: Vec<Option<ID3D11ShaderResourceView>> = Vec::with_capacity(pages.len());
         for page in pages {

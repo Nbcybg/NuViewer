@@ -1,0 +1,123 @@
+# Agent C (NuGallery) - new user-visible text, 2026-12-18
+# Format: EN: <English, exactly as in the code> / TH: <Thai>
+# Merge these into en.txt / th.txt. The old key
+#   Import photos… (NuImporter, mock-up)
+# can be dropped once the new one is in.
+
+# ---- Help page (F1) -------------------------------------------------------------------------------
+EN: keys and mouse
+TH: คีย์และเมาส์
+
+EN: Selecting
+TH: การเลือก
+
+EN: Files
+TH: ไฟล์
+
+EN: Culling
+TH: คัดภาพ
+
+EN: Other
+TH: อื่น ๆ
+
+# Mouse
+EN: Scroll · Ctrl+wheel or Ctrl + / Ctrl −: thumbnail size · Ctrl+0: default size
+TH: เลื่อน · Ctrl+ล้อเมาส์ หรือ Ctrl + / Ctrl −: ขนาดภาพย่อ · Ctrl+0: ขนาดเริ่มต้น
+
+EN: Select · Ctrl+click: add or remove · Shift+click: a range · drag on empty space: select a box
+TH: เลือก · Ctrl+คลิก: เพิ่มหรือเอาออก · Shift+คลิก: เลือกช่วง · ลากบนที่ว่าง: เลือกเป็นกรอบ
+
+EN: View in NuViewer · right click: the menu
+TH: เปิดดูใน NuViewer · คลิกขวา: เมนู
+
+EN: Left: folders · right: details · top: toolbar · bottom: taskbar · pin with Ctrl+B / Ctrl+I / Ctrl+T
+TH: ซ้าย: โฟลเดอร์ · ขวา: รายละเอียด · บน: แถบเครื่องมือ · ล่าง: ทาสก์บาร์ · ปักหมุดด้วย Ctrl+B / Ctrl+I / Ctrl+T
+
+# Selecting
+EN: Move · Shift+arrows: extend · Ctrl+A: select all · Esc: clear
+TH: เลื่อน · Shift+ลูกศร: ขยายการเลือก · Ctrl+A: เลือกทั้งหมด · Esc: ล้าง
+
+EN: Jump to the first name that starts with it (again: the next one)
+TH: กระโดดไปชื่อแรกที่ขึ้นต้นด้วยตัวอักษรนั้น (กดซ้ำ: ตัวถัดไป)
+
+# Files
+EN: View in NuViewer / next file / slideshow
+TH: เปิดดูใน NuViewer / ไฟล์ถัดไป / สไลด์โชว์
+
+EN: Up one folder / back and forward / up one folder
+TH: ขึ้นหนึ่งโฟลเดอร์ / ย้อนกลับและไปข้างหน้า / ขึ้นหนึ่งโฟลเดอร์
+
+EN: Rename · Recycle Bin (asks first) · delete for good · undo a delete, move or rename
+TH: เปลี่ยนชื่อ · ย้ายไปถังรีไซเคิล (ถามก่อน) · ลบถาวร · เลิกทำการลบ ย้าย หรือเปลี่ยนชื่อ
+
+EN: Copy · cut · paste · copy the path
+TH: คัดลอก · ตัด · วาง · คัดลอกพาธ
+
+EN: Move to / copy to a folder · new folder · refresh
+TH: ย้ายไป / คัดลอกไปยังโฟลเดอร์ · โฟลเดอร์ใหม่ · รีเฟรช
+
+EN: Print · make a PDF · unpack an archive
+TH: พิมพ์ · ทำ PDF · แตกไฟล์อาร์ไคฟ์
+
+EN: Rename, convert, time stamp, remove metadata (many files) · Compress
+TH: เปลี่ยนชื่อ แปลงไฟล์ เปลี่ยนเวลา ลบ metadata (หลายไฟล์) · บีบอัด
+
+# View
+EN: Thumbnail size · reset it
+TH: ขนาดภาพย่อ · รีเซ็ต
+
+EN: Thumbnails · details · list
+TH: ภาพย่อ · รายละเอียด · รายการ
+
+EN: Sort · group · shuffle
+TH: เรียงลำดับ · จัดกลุ่ม · สลับแบบสุ่ม
+
+EN: Group image sequences / RAW + JPG pairs
+TH: จัดกลุ่มลำดับภาพ / คู่ RAW + JPG
+
+EN: Search · address bar
+TH: ค้นหา · ช่องที่อยู่
+
+EN: Fullscreen · this help · exit
+TH: เต็มจอ · วิธีใช้นี้ · ออก
+
+# Culling
+EN: Stars, saved in the .xmp sidecar next to the picture
+TH: ดาว บันทึกในไฟล์ .xmp ข้างภาพ
+
+EN: Red, yellow, green, blue and purple labels
+TH: ป้ายสีแดง เหลือง เขียว น้ำเงิน และม่วง
+
+EN: Reject · Show rating filters by them
+TH: ตีทิ้ง · Show rating กรองตามป้าย
+
+# Other
+EN: Menu bar (or point at the top edge) · Alt+F E V T H open a menu
+TH: แถบเมนู (หรือชี้ขอบบน) · Alt+F E V T H เปิดเมนู
+
+EN: Settings (shared with NuViewer)
+TH: ตั้งค่า (ใช้ร่วมกับ NuViewer)
+
+# Footer of the help page
+EN: C: credits, licences and links
+TH: C: เครดิต สัญญาอนุญาต และลิงก์
+
+EN: C: back to the keys
+TH: C: กลับไปที่คีย์
+
+# ---- Unpacking several archives (the summary toast) ----------------------------------------------
+EN: Unpacked all {0} archives
+TH: แตกไฟล์ครบทั้ง {0} ไฟล์
+
+EN: Unpacked {0} of {1} archives ({2} cancelled)
+TH: แตกแล้ว {0} จาก {1} ไฟล์ (ยกเลิก {2})
+
+EN: Unpacked {0} of {1} archives ({2} failed)
+TH: แตกแล้ว {0} จาก {1} ไฟล์ (ล้มเหลว {2})
+
+EN: Unpacked {0} of {1} archives ({2} cancelled, {3} failed)
+TH: แตกแล้ว {0} จาก {1} ไฟล์ (ยกเลิก {2}, ล้มเหลว {3})
+
+# ---- Menu label (#8) ------------------------------------------------------------------------------
+EN: Import photos… (NuImporter)
+TH: นำเข้าภาพ… (NuImporter)

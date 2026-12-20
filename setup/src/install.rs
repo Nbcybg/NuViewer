@@ -273,6 +273,7 @@ pub fn uninstall(env: &Env, dir: &Path, purge: Purge, packed: &[String]) -> Resu
         }
     }
     let _ = std::fs::remove_dir(dir.join("lang")); // only when empty
+    let _ = std::fs::remove_dir(dir.join("docs")); // only when empty: a file the user put there keeps it
     let _ = std::fs::remove_dir(dir.join("upscale").join("models"));
     let _ = std::fs::remove_dir(dir.join("upscale"));
     remove_empty_dirs(&dir.join("gphoto2")); // the bundled libgphoto2 tree, only empty folders
@@ -424,6 +425,7 @@ mod tests {
             (NOTE_EXE.to_string(), b"fake notepad".to_vec()),
             ("lang/th.txt".to_string(), b"lang.name = x".to_vec()),
             ("upscale/models/m.bin".to_string(), b"model".to_vec()),
+            ("docs/error-codes.md".to_string(), b"# error codes".to_vec()),
             ("LICENSE".to_string(), b"MIT".to_vec()),
         ];
         let exe = install(&env, &opts, &files, &fake_self).unwrap();
@@ -436,6 +438,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("lang").join("th.txt")).unwrap(), b"lang.name = x", "files in a sub-folder are written there");
         assert!(dir.join("LICENSE").is_file());
         assert!(dir.join("upscale").join("models").join("m.bin").is_file(), "a folder inside a folder is made too");
+        assert_eq!(std::fs::read(dir.join("docs").join("error-codes.md")).unwrap(), b"# error codes", "the docs file is written under docs\\");
         let key = env.uninstall_key();
         assert_eq!(registry::read_string(&key, Some("URLInfoAbout")).as_deref(), Some(WEBSITE));
         assert_eq!(registry::read_string(&key, Some("InstallDate")).map(|d| d.len()), Some(8));
@@ -456,8 +459,11 @@ mod tests {
         assert_eq!(registry::registered_exts(&layout), vec![".gif"]);
         assert_eq!(std::fs::read(&exe).unwrap(), b"fake exe 2");
 
-        uninstall(&env, &dir, Purge::DEFAULT, &["lang/th.txt".to_string(), "LICENSE".to_string(), "upscale/models/m.bin".to_string()]).unwrap();
+        std::fs::write(dir.join("docs").join("mine.txt"), b"mine").unwrap();
+        uninstall(&env, &dir, Purge::DEFAULT, &["lang/th.txt".to_string(), "LICENSE".to_string(), "upscale/models/m.bin".to_string(), "docs/error-codes.md".to_string()]).unwrap();
         assert!(!dir.join("lang").join("th.txt").exists() && !dir.join("LICENSE").exists());
+        assert!(!dir.join("docs").join("error-codes.md").exists(), "the packed docs file is removed");
+        assert_eq!(std::fs::read(dir.join("docs").join("mine.txt")).unwrap(), b"mine", "a file the user put in docs survives");
         assert!(!dir.join("upscale").exists(), "the AI engine's folders go with its files");
         assert!(!exe.exists() && !dir.join(GALLERY_EXE).exists() && !dir.join(EDITOR_EXE).exists());
         assert!(!registry::is_registered(&layout));
@@ -545,6 +551,36 @@ mod tests {
         assert!(unpack(&blob[..blob.len() - 3]).is_err());
         assert!(unpack(&[5, 1]).is_err());
         assert_eq!(unpack(&[]).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn the_docs_folder_goes_only_when_it_is_empty() {
+        let root = scratch("docs");
+        let prefix = format!("Software\\NuViewerSetupTest_docs_{}", std::process::id());
+        let env = Env { reg_prefix: Some(prefix.clone()), start_menu: root.join("start"), desktop: root.join("desk"), data_dir: None, config_dir: None };
+        let fake_self = root.join("setup.exe");
+        std::fs::write(&fake_self, b"setup").unwrap();
+        let files = vec![(APP_EXE.to_string(), b"fake exe".to_vec()), ("docs/error-codes.md".to_string(), b"# codes".to_vec())];
+        let packed = ["docs/error-codes.md".to_string()];
+
+        // Nothing else in docs: the folder goes with the file.
+        let dir = root.join("empty");
+        let opts = Options { dir: dir.clone(), exts: vec![], start_menu: false, desktop: false };
+        install(&env, &opts, &files, &fake_self).unwrap();
+        assert_eq!(std::fs::read(dir.join("docs").join("error-codes.md")).unwrap(), b"# codes");
+        uninstall(&env, &dir, Purge::DEFAULT, &packed).unwrap();
+        assert!(!dir.join("docs").exists(), "the docs folder is removed once it is empty");
+
+        // A file the user put there keeps the folder, but error-codes.md still goes.
+        let dir = root.join("mine");
+        let opts = Options { dir: dir.clone(), exts: vec![], start_menu: false, desktop: false };
+        install(&env, &opts, &files, &fake_self).unwrap();
+        std::fs::write(dir.join("docs").join("mine.txt"), b"mine").unwrap();
+        uninstall(&env, &dir, Purge::DEFAULT, &packed).unwrap();
+        assert!(!dir.join("docs").join("error-codes.md").exists());
+        assert_eq!(std::fs::read(dir.join("docs").join("mine.txt")).unwrap(), b"mine", "a user file in docs survives");
+        registry::delete_tree(&prefix);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

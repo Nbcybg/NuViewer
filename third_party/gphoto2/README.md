@@ -2,8 +2,8 @@
 
 `gphoto2.exe` (the libgphoto2 command-line tool) plus its runtime DLLs, camera libraries
 (`lib/libgphoto2/2.5.34/`) and IO libraries (`lib/libgphoto2_port/0.12.2/`), used by NuImporter
-for brand-independent PTP camera capture (Nikon, Sony, Fujifilm, OM System and other PTP
-cameras) when the built-in Canon EDSDK path does not apply. NuImporter looks for
+for brand-independent PTP camera capture (Canon, Nikon, Sony, Fujifilm, OM System and other PTP
+cameras). NuImporter looks for
 `gphoto2\gphoto2.exe` next to itself and then sets `CAMLIBS`/`IOLIBS`/`PATH` for the child
 process so the bundled set is used as-is (an installed darktable sets those variables
 globally, which would otherwise shadow this build).
@@ -35,7 +35,6 @@ and the MSYS2 packages above.
 On Windows, libusb can enumerate a camera through the normal driver stack but can only
 *claim* the USB interface when a WinUSB driver is bound to it — the same limitation
 darktable/digiKam users hit (they swap the camera's driver with Zadig, which then makes
-the vendor software unusable for that camera until swapped back). Canon bodies do not
-need this in NuImporter: they are captured through the Canon EDSDK path instead. For
-other brands the gphoto2 path works where the camera's driver exposes a WinUSB
-interface (some vendor drivers do), and otherwise needs the WinUSB swap.
+the vendor software unusable for that camera until swapped back). The gphoto2 path works
+where the camera's driver exposes a WinUSB interface (some vendor drivers do), and
+otherwise needs the WinUSB swap.

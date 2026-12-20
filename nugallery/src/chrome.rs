@@ -1,13 +1,19 @@
 //! Where the panels and toolbar buttons are. A pure function of the window size, the DPI and which panels are shown, used
 //! by drawing and by mouse hit-testing alike, so what you see is what you click.
 
+use crate::columns::Col;
 use crate::gfx::contains;
+use nv_core::folder::SortKey;
 
 pub const TOP_H: f32 = 44.0;
 pub const LEFT_W: f32 = 300.0;
 pub const RIGHT_W: f32 = 360.0;
 pub const BTN: f32 = 34.0;
 pub const PAD: f32 = 8.0;
+/// The gap between two buttons of the toolbar (and between a button and a box).
+pub const GAP: f32 = 4.0;
+/// Room at each side of a button's text: the same on both sides, whatever the language.
+pub const BTN_PAD: f32 = 8.0;
 /// Pointer within this many (logical) pixels of the window edge brings the panel there.
 pub const EDGE_ZONE: f32 = 5.0;
 
@@ -20,6 +26,8 @@ pub enum Btn {
     Up,
     Sort,
     Show,
+    /// Inside the search box's left end: where to search, and its menu (with the advanced search).
+    Scope,
     ViewThumbs,
     ViewDetails,
     ViewList,
@@ -80,6 +88,54 @@ impl Chrome {
     }
 }
 
+/// Most the search area may take (scope button + box): the address box keeps the rest.
+const SEARCH_MAX: f32 = 280.0;
+
+/// The small font of the toolbar's worded buttons.
+fn small(d: f32) -> i32 {
+    (13.0 * d).round() as i32
+}
+
+/// The width a button with a text needs: the text measured at the small font plus the same padding on both
+/// sides, and never less than a square button (the icon ones).
+fn word_width(text: &str, d: f32) -> f32 {
+    (nv_win::text::measure(text, small(d)) as f32 + 2.0 * BTN_PAD * d).max(BTN * d)
+}
+
+/// The widest the Sort button's label gets (any sort key or column, in the language in force): the toolbar is laid
+/// out before the current sort is known, so the button must fit the widest one and never cut it.
+fn sort_width(d: f32) -> f32 {
+    let font = small(d);
+    let mut widest = 0;
+    for k in SortKey::ALL {
+        widest = widest.max(nv_win::text::measure(&format!("{} ▾", nv_text::tr(k.label())), font));
+    }
+    for c in Col::ALL {
+        widest = widest.max(nv_win::text::measure(&format!("{} ▾", nv_text::tr(c.label())), font));
+    }
+    (widest as f32 + 2.0 * BTN_PAD * d).max(BTN * d)
+}
+
+/// The widest the Show button's label gets ("Show ▾" or "Show • ▾" when a Show or a criteria narrows the list).
+fn show_width(d: f32) -> f32 {
+    let font = small(d);
+    let plain = nv_win::text::measure(&format!("{} ▾", nv_text::tr("Show")), font);
+    let marked = nv_win::text::measure(&format!("{} • ▾", nv_text::tr("Show")), font);
+    (plain.max(marked) as f32 + 2.0 * BTN_PAD * d).max(BTN * d)
+}
+
+/// The scope button is as wide as its longest label needs (every scope, in the language in force), so no text is
+/// ever cut - Thai is often wider than English.
+fn scope_width(d: f32) -> f32 {
+    let font = small(d);
+    let widest = crate::search::Scope::ALL
+        .iter()
+        .map(|s| nv_win::text::measure(&format!("{} ▾", nv_text::tr(s.short())), font))
+        .max()
+        .unwrap_or(0) as f32;
+    (widest + 2.0 * BTN_PAD * d).clamp(44.0 * d, 130.0 * d)
+}
+
 pub fn layout(w: f32, h: f32, d: f32, p: &Panels) -> Chrome {
     let top_h = TOP_H * d;
     let oy = p.top_inset.max(0.0);
@@ -101,41 +157,52 @@ pub fn layout(w: f32, h: f32, d: f32, p: &Panels) -> Chrome {
     let mut buttons = Vec::new();
     let (mut path_box, mut search_box) = ([0.0; 4], [0.0; 4]);
     if top.is_some() {
-        let (b, pad, gap) = (BTN * d, PAD * d, 4.0 * d);
+        let (b, pad, gap) = (BTN * d, PAD * d, GAP * d);
+        // Every button of the bar is this tall, and every gap between two of them (or a box) is `GAP`.
         let (y0, y1) = (oy + (top_h - b) / 2.0, oy + (top_h + b) / 2.0);
         let mut x = pad;
-        let pin_w = 30.0 * d;
+        let pin_w = word_width(&nv_text::tr("Pin"), d);
         buttons.push((Btn::PinTop, [x, y0, x + pin_w, y1]));
-        x += pin_w + gap * 2.0;
+        x += pin_w + gap;
         for k in [Btn::Prev, Btn::Next, Btn::Back, Btn::Forward, Btn::Up] {
             buttons.push((k, [x, y0, x + b, y1]));
             x += b + gap;
         }
-        let left_end = x + gap;
+        let left_end = x;
         // Right group, from the right edge inwards.
         let mut r = w - pad;
-        let tools_w = 64.0 * d;
+        let tools_w = word_width(&format!("{} ▾", nv_text::tr("Tools")), d);
         buttons.push((Btn::Tools, [r - tools_w, y0, r, y1]));
-        r -= tools_w + gap * 2.0;
-        // What is left for the search box once the views, Show and Sort and a path box of at least 80 are placed.
-        let fixed_left = 3.0 * (b + 1.0) + gap + 84.0 * d + gap + 84.0 * d + gap * 2.0;
-        let room = r - left_end - fixed_left - 80.0 * d - gap * 2.0;
-        let search_w = if room < 80.0 * d { 0.0 } else { room.min(190.0 * d) };
-        if search_w > 0.0 {
-            search_box = [r - search_w, y0, r, y1];
-            r -= search_w + gap * 2.0;
-        }
+        r -= tools_w + gap;
+        // A window too narrow for everything drops a button instead of drawing it over its neighbour (the address
+        // box keeps its 80 to the left of the right group).
+        let fits = |r: f32, width: f32| r - width >= left_end + 80.0 * d + gap;
         for k in [Btn::ViewList, Btn::ViewDetails, Btn::ViewThumbs] {
-            buttons.push((k, [r - b, y0, r, y1]));
-            r -= b + 1.0;
+            if fits(r, b) {
+                buttons.push((k, [r - b, y0, r, y1]));
+            }
+            r -= b + gap;
         }
-        r -= gap;
-        let show_w = 84.0 * d;
-        buttons.push((Btn::Show, [r - show_w, y0, r, y1]));
+        let show_w = show_width(d);
+        if fits(r, show_w) {
+            buttons.push((Btn::Show, [r - show_w, y0, r, y1]));
+        }
         r -= show_w + gap;
-        let sort_w = 84.0 * d;
-        buttons.push((Btn::Sort, [r - sort_w, y0, r, y1]));
-        r -= sort_w + gap * 2.0;
+        let sort_w = sort_width(d);
+        if fits(r, sort_w) {
+            buttons.push((Btn::Sort, [r - sort_w, y0, r, y1]));
+        }
+        r -= sort_w + gap;
+        // The search area (the scope button at the box's left end and the box) takes what is left, up to
+        // SEARCH_MAX; the address box keeps 80 beside it.
+        let scope_w = scope_width(d);
+        let room = r - left_end - 80.0 * d - gap;
+        let search_w = if room < 80.0 * d + scope_w { 0.0 } else { room.min(SEARCH_MAX * d) };
+        if search_w > 0.0 {
+            buttons.push((Btn::Scope, [r - search_w, y0, r - search_w + scope_w, y1]));
+            search_box = [r - search_w + scope_w, y0, r, y1];
+            r -= search_w + gap;
+        }
         path_box = [left_end, y0, r.max(left_end + 80.0 * d), y1];
     }
     if let Some(l) = left {
@@ -175,8 +242,7 @@ mod tests {
 
     #[test]
     fn toolbar_buttons_fit_and_do_not_overlap() {
-        for (w, d) in [(1920.0, 1.0), (1280.0, 1.5), (900.0, 1.0)] {
-            let c = layout(w, 800.0, d, &Panels { top_open: true, ..Default::default() });
+        for (w, d) in [(1600.0, 1.0), (1280.0, 1.0), (1280.0, 1.5), (800.0, 1.0), (800.0, 1.5), (1920.0, 1.0)] {            let c = layout(w, 800.0, d, &Panels { top_open: true, ..Default::default() });
             let mut rects: Vec<[f32; 4]> = c.buttons.iter().map(|(_, r)| *r).collect();
             rects.push(c.path_box);
             if c.search_box[2] > c.search_box[0] {
@@ -189,6 +255,61 @@ mod tests {
                 }
             }
             assert!(c.path_box[2] - c.path_box[0] >= 80.0 * d);
+            // The scope button is as wide as its widest label (any scope, any language) needs.
+            if let Some(scope) = c.rect_of(Btn::Scope) {
+                let font = (13.0 * d).round() as i32;
+                for s in crate::search::Scope::ALL {
+                    let text_w = nv_win::text::measure(&format!("{} ▾", nv_text::tr(s.short())), font) as f32;
+                    assert!(text_w + 8.0 * d <= scope[2] - scope[0], "the {} label ({text_w} px) is cut in {} px at {w} x {d}", s.id(), scope[2] - scope[0]);
+                }
+                assert!(c.search_box[2] - c.search_box[0] >= 80.0 * d, "the box keeps room to type at {w} x {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_worded_button_fits_its_text() {
+        for d in [1.0f32, 1.25, 1.5, 2.0] {
+            let c = layout(1920.0, 900.0, d, &Panels { top_open: true, ..Default::default() });
+            let font = small(d);
+            let check = |b: Btn, text: &str| {
+                let rc = c.rect_of(b).unwrap_or_else(|| panic!("{b:?} is there at {d}"));
+                let tw = nv_win::text::measure(text, font) as f32;
+                assert!(rc[2] - rc[0] >= tw + 2.0 * BTN_PAD * d - 0.01, "{b:?}: '{text}' is {tw} px in {} px at {d}", rc[2] - rc[0]);
+            };
+            check(Btn::PinTop, &nv_text::tr("Pin"));
+            check(Btn::Tools, &format!("{} ▾", nv_text::tr("Tools")));
+            check(Btn::Show, &format!("{} • ▾", nv_text::tr("Show")));
+            for k in SortKey::ALL {
+                check(Btn::Sort, &format!("{} ▾", nv_text::tr(k.label())));
+            }
+            for col in Col::ALL {
+                check(Btn::Sort, &format!("{} ▾", nv_text::tr(col.label())));
+            }
+        }
+    }
+
+    #[test]
+    fn every_button_of_the_bar_has_the_same_height_and_the_same_gaps() {
+        for (w, d) in [(1600.0f32, 1.0f32), (2400.0, 1.25), (2880.0, 1.5), (3840.0, 2.0)] {
+            let c = layout(w, 900.0, d, &Panels { top_open: true, ..Default::default() });
+            let y0 = c.rect_of(Btn::Prev).unwrap()[1];
+            let mut units: Vec<[f32; 4]> = c.buttons.iter().filter(|(b, r)| *b != Btn::Scope && (r[1] - y0).abs() < 0.01).map(|(_, r)| *r).collect();
+            units.push(c.path_box);
+            match c.rect_of(Btn::Scope) {
+                // The scope button and the box are one unit (the button sits at the box's left end).
+                Some(s) => units.push([s[0], s[1], c.search_box[2], s[3]]),
+                None if c.search_box[2] > c.search_box[0] => units.push(c.search_box),
+                None => {}
+            }
+            units.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
+            for u in &units {
+                assert!((u[3] - u[1] - BTN * d).abs() < 0.01, "the height of {u:?} at {w} x {d}");
+            }
+            for pair in units.windows(2) {
+                let (gap, want) = (pair[1][0] - pair[0][2], GAP * d);
+                assert!((gap - want).abs() < 0.01, "gap {gap} between {:?} and {:?} at {w} x {d}", pair[0], pair[1]);
+            }
         }
     }
 
@@ -212,5 +333,17 @@ mod tests {
         assert_eq!(c.button_at((up[0] + up[2]) / 2.0, (up[1] + up[3]) / 2.0), Some(Btn::Up));
         assert!(c.over_panel(10.0, 10.0) && c.over_panel(10.0, 500.0) && !c.over_panel(900.0, 500.0));
         assert!(c.rect_of(Btn::PinLeft).is_some() && c.rect_of(Btn::PinRight).is_none());
+    }
+
+    #[test]
+    fn the_scope_button_sits_at_the_search_boxs_left_end() {
+        let c = layout(1600.0, 800.0, 1.0, &Panels { top_open: true, ..Default::default() });
+        let scope = c.rect_of(Btn::Scope).expect("a scope button");
+        assert!((scope[1] - c.search_box[1]).abs() < 0.01 && (scope[3] - c.search_box[3]).abs() < 0.01);
+        assert!(scope[2] <= c.search_box[0] + 0.01, "the box starts where the button ends");
+        assert!(c.search_box[2] - c.search_box[0] >= 80.0, "the box keeps room to type");
+        // A window too narrow for both keeps neither (the path box matters more).
+        let tiny = layout(760.0, 500.0, 1.0, &Panels { top_open: true, ..Default::default() });
+        assert!(tiny.rect_of(Btn::Scope).is_none() || tiny.search_box[2] - tiny.search_box[0] >= 80.0);
     }
 }

@@ -56,4 +56,4 @@ The installed copy and a portable copy can run side by side, but the programs fi
 
 ## For packagers
 
-`tools\package.ps1` builds everything: the five programs, the setup (which carries them, the language files, the licence and the readme inside itself) and the portable zip, checks that the zip holds the programs, `portable.txt`, the licence and the language files, and writes `SHA256SUMS.txt`. Signing is optional: set `NUVIEWER_SIGN_PFX` (and `NUVIEWER_SIGN_PASSWORD`) and every program and the setup are signed with `signtool.exe`.
+`tools\package.ps1` builds everything: the five programs, the setup (which carries them, the language files, the licence and the readme inside itself) and the portable zip, checks that the zip holds the programs, `portable.txt`, the licence, the language files and `docs\guide.md`, and writes `SHA256SUMS.txt`. Signing is optional: set `NUVIEWER_SIGN_PFX` (and `NUVIEWER_SIGN_PASSWORD`) and every program and the setup are signed with `signtool.exe`.

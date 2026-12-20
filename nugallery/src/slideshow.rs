@@ -297,6 +297,8 @@ impl App {
         if picked.is_empty() {
             match &self.listing.collection {
                 Some(c) => sources.extend(c.data.paths().iter().filter(|p| crate::tools::is_picture(p)).cloned()),
+                // A search gathers pictures from many folders: its hits are what a slideshow of them means.
+                None if self.listing.is_search() => sources.extend(self.listing.iter().filter(|e| !e.is_dir() && crate::tools::is_picture(&e.path)).map(|e| e.path.clone())),
                 None => sources.extend(crate::tools::pictures_in(&self.listing.dir)),
             }
         } else {

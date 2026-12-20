@@ -113,8 +113,9 @@ fn rotate_any(src: &Pixels, degrees: f32) -> Pixels {
 }
 
 /// Keystone and zoom, on a canvas of the same size: the picture is a flat sheet seen from a camera; `pitch` tips the sheet
-/// about the horizontal axis (top away / towards you), `yaw` about the vertical one, each -100..100 (100 = 40 degrees), and
-/// `zoom` (percent, 100 = none) enlarges the middle. The corners the tilt leaves empty are transparent.
+/// about the horizontal axis (top away / towards you), `yaw` about the vertical one, each -100..100 (100 = 40 degrees),
+/// `zoom` (percent, 100 = none) enlarges the middle and `shift_x` / `shift_y` move the sheet on the canvas after that
+/// (-100..100, 100 = half the canvas width / height). The corners the tilt leaves empty are transparent.
 /// The sheet's two axes and its normal for a pitch / yaw (each -100..100 = up to 40 degrees).
 fn sheet_axes(pitch: f32, yaw: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let (t, p) = ((pitch / 100.0 * 40.0).to_radians(), (yaw / 100.0 * 40.0).to_radians());
@@ -125,29 +126,33 @@ fn sheet_axes(pitch: f32, yaw: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
 
 /// Where the point (`x`, `y`) of a `w` x `h` canvas goes when `perspective` is applied with the same arguments: the other
 /// direction of that function's mapping. None if the point is behind the camera (it can't be seen).
-pub fn perspective_forward(w: u32, h: u32, pitch: f32, yaw: f32, zoom: f32, x: f32, y: f32) -> Option<(f32, f32)> {
+pub fn perspective_forward(w: u32, h: u32, pitch: f32, yaw: f32, zoom: f32, shift_x: f32, shift_y: f32, x: f32, y: f32) -> Option<(f32, f32)> {
     let (r1, r2, _) = sheet_axes(pitch, yaw);
     let f = 0.9 * w.max(h) as f32;
     let k = 100.0 / zoom.clamp(100.0, 400.0);
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // The shift is added after the projection (and its zoom), so 100 always means half the canvas.
+    let (ox, oy) = (shift_x / 100.0 * w as f32 / 2.0, shift_y / 100.0 * h as f32 / 2.0);
     let (a, b) = (x - cx, y - cy);
     let xc = [a * r1[0] + b * r2[0], a * r1[1] + b * r2[1], a * r1[2] + b * r2[2]];
     let pz = xc[2] + f;
     if pz <= 1e-3 * f {
         return None;
     }
-    Some((cx + f * xc[0] / pz / k, cy + f * xc[1] / pz / k))
+    Some((cx + ox + f * xc[0] / pz / k, cy + oy + f * xc[1] / pz / k))
 }
 
-pub fn perspective(src: &Pixels, pitch: f32, yaw: f32, zoom: f32) -> Pixels {
+pub fn perspective(src: &Pixels, pitch: f32, yaw: f32, zoom: f32, shift_x: f32, shift_y: f32) -> Pixels {
     let (w, h) = (src.w as usize, src.h as usize);
-    if w == 0 || h == 0 || (pitch == 0.0 && yaw == 0.0 && zoom == 100.0) {
+    if w == 0 || h == 0 || (pitch == 0.0 && yaw == 0.0 && zoom == 100.0 && shift_x == 0.0 && shift_y == 0.0) {
         return src.clone();
     }
     let (r1, r2, r3) = sheet_axes(pitch, yaw);
     let f = 0.9 * w.max(h) as f32;
     let k = 100.0 / zoom.clamp(100.0, 400.0);
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // Undo the shift first: it was added to the projected point.
+    let (ox, oy) = (shift_x / 100.0 * w as f32 / 2.0, shift_y / 100.0 * h as f32 / 2.0);
     let texel = |x: i32, y: i32| -> [f32; 4] {
         if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
             return [0.0; 4];
@@ -159,7 +164,7 @@ pub fn perspective(src: &Pixels, pitch: f32, yaw: f32, zoom: f32) -> Pixels {
     let mut out = vec![0u8; w * h * 4];
     parallel_rows(&mut out, w * 4, |y, row| {
         for x in 0..w {
-            let (u, v) = ((x as f32 + 0.5 - cx) * k, (y as f32 + 0.5 - cy) * k);
+            let (u, v) = ((x as f32 + 0.5 - cx - ox) * k, (y as f32 + 0.5 - cy - oy) * k);
             let d = [u, v, f];
             let denom = d[0] * r3[0] + d[1] * r3[1] + d[2] * r3[2];
             if denom < 1e-3 * f {
@@ -219,43 +224,50 @@ fn fisheye_undo(r: f32, k: f32) -> f32 {
     s
 }
 
+/// The pixel the fisheye radius is measured from: the middle of the picture, moved by the centre sliders
+/// (`cx` / `cy` -100..100 = from the left / top edge to the right / bottom one).
+fn fisheye_centre(w: u32, h: u32, cx: f32, cy: f32) -> (f32, f32) {
+    let (hw, hh) = (w.saturating_sub(1) as f32 / 2.0, h.saturating_sub(1) as f32 / 2.0);
+    (hw * (1.0 + cx / 100.0), hh * (1.0 + cy / 100.0))
+}
+
 /// The source point sampled for output point (`x`, `y`) of a `w` x `h` canvas. Positive amounts sample inside
 /// (the picture bends / barrel); negative amounts sample outside (defish). Opposite amounts undo each other.
-fn fisheye_inverse_point(w: u32, h: u32, amount: f32, x: f32, y: f32) -> (f32, f32) {
+fn fisheye_inverse_point(w: u32, h: u32, amount: f32, cx: f32, cy: f32, x: f32, y: f32) -> (f32, f32) {
     let k = amount.abs() / 100.0 * FISHEYE_K;
-    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    let (ccx, ccy) = fisheye_centre(w, h, cx, cy);
     let scale = (w.max(h) as f32 / 2.0).max(1.0);
-    let (dx, dy) = (x - cx, y - cy);
+    let (dx, dy) = (x - ccx, y - ccy);
     let r = (dx * dx + dy * dy).sqrt() / scale;
     if r <= 0.0 {
-        return (cx, cy);
+        return (ccx, ccy);
     }
     let rr = if amount > 0.0 { fisheye_undo(r, k) } else { fisheye_polynomial(r, k) };
     let f = rr / r;
-    (cx + dx * f, cy + dy * f)
+    (ccx + dx * f, ccy + dy * f)
 }
 
 /// Where point (`x`, `y`) of a `w` x `h` source appears on the bent picture: the other direction of
 /// `fisheye`. Positive amounts push points outward (barrel), negative amounts pull them in (defish).
-pub fn fisheye_forward(w: u32, h: u32, amount: f32, x: f32, y: f32) -> (f32, f32) {
+pub fn fisheye_forward(w: u32, h: u32, amount: f32, cx: f32, cy: f32, x: f32, y: f32) -> (f32, f32) {
     let k = amount.abs() / 100.0 * FISHEYE_K;
-    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    let (ccx, ccy) = fisheye_centre(w, h, cx, cy);
     let scale = (w.max(h) as f32 / 2.0).max(1.0);
-    let (dx, dy) = (x - cx, y - cy);
+    let (dx, dy) = (x - ccx, y - ccy);
     let r = (dx * dx + dy * dy).sqrt() / scale;
     if r <= 0.0 {
-        return (cx, cy);
+        return (ccx, ccy);
     }
     let rr = if amount > 0.0 { fisheye_polynomial(r, k) } else { fisheye_undo(r, k) };
     let f = rr / r;
-    (cx + dx * f, cy + dy * f)
+    (ccx + dx * f, ccy + dy * f)
 }
 
 /// Radial lens distortion (Brown-Conrady, k1 only) on a canvas of the same size: positive `amount` bends the
 /// picture (barrel / fisheye curvature), negative straightens a fisheye shot. The radius is measured from the
-/// picture's centre and normalised so the corner is about 1.41. Corners that the mapping leaves empty are
-/// transparent.
-pub fn fisheye(src: &Pixels, amount: f32) -> Pixels {
+/// centre (`cx` / `cy` move it, 0 = the middle) and normalised so the corner is about 1.41. Corners that the
+/// mapping leaves empty are transparent.
+pub fn fisheye(src: &Pixels, amount: f32, cx: f32, cy: f32) -> Pixels {
     let (w, h) = (src.w as usize, src.h as usize);
     if w == 0 || h == 0 || amount == 0.0 {
         return src.clone();
@@ -271,7 +283,7 @@ pub fn fisheye(src: &Pixels, amount: f32) -> Pixels {
     let mut out = vec![0u8; w * h * 4];
     parallel_rows(&mut out, w * 4, |y, row| {
         for x in 0..w {
-            let (sx, sy) = fisheye_inverse_point(src.w, src.h, amount, x as f32, y as f32);
+            let (sx, sy) = fisheye_inverse_point(src.w, src.h, amount, cx, cy, x as f32, y as f32);
             let (x0, y0) = (sx.floor(), sy.floor());
             let (fx, fy) = (sx - x0, sy - y0);
             let (x0, y0) = (x0 as i32, y0 as i32);
@@ -369,27 +381,31 @@ mod tests {
             }
         }
         let src = Pixels::new(w, h, rgba);
-        for (pitch, yaw, zoom) in [(30.0, 0.0, 100.0), (0.0, -40.0, 100.0), (25.0, 20.0, 150.0)] {
-            let out = perspective(&src, pitch, yaw, zoom);
+        for (pitch, yaw, zoom, shift_x, shift_y) in
+            [(30.0, 0.0, 100.0, 0.0, 0.0), (0.0, -40.0, 100.0, 0.0, 0.0), (25.0, 20.0, 150.0, 0.0, 0.0), (25.0, 20.0, 150.0, 15.0, -10.0), (0.0, 0.0, 100.0, 20.0, -8.0)]
+        {
+            let out = perspective(&src, pitch, yaw, zoom, shift_x, shift_y);
             for (x, y) in [(100.0, 80.0), (60.0, 40.0), (150.0, 110.0)] {
-                let Some((fx, fy)) = perspective_forward(w, h, pitch, yaw, zoom, x, y) else { continue };
+                let Some((fx, fy)) = perspective_forward(w, h, pitch, yaw, zoom, shift_x, shift_y, x, y) else { continue };
                 if fx < 2.0 || fy < 2.0 || fx > w as f32 - 3.0 || fy > h as f32 - 3.0 {
                     continue;
                 }
                 let o = ((fy as usize) * w as usize + fx as usize) * 4;
-                assert!(out.rgba[o + 3] > 0, "{pitch} {yaw} {zoom} ({x},{y}) -> ({fx},{fy}) is empty");
-                assert!((out.rgba[o] as f32 - x).abs() <= 4.0 && (out.rgba[o + 1] as f32 - y).abs() <= 4.0, "{pitch} {yaw} {zoom}: ({x},{y}) -> ({fx},{fy}) holds {:?}", &out.rgba[o..o + 2]);
+                assert!(out.rgba[o + 3] > 0, "{pitch} {yaw} {zoom} {shift_x} {shift_y} ({x},{y}) -> ({fx},{fy}) is empty");
+                assert!((out.rgba[o] as f32 - x).abs() <= 4.0 && (out.rgba[o + 1] as f32 - y).abs() <= 4.0, "{pitch} {yaw} {zoom} {shift_x} {shift_y}: ({x},{y}) -> ({fx},{fy}) holds {:?}", &out.rgba[o..o + 2]);
             }
         }
-        // No tilt, no zoom: every point stays.
-        let (x, y) = perspective_forward(200, 160, 0.0, 0.0, 100.0, 37.0, 51.0).unwrap();
+        // No tilt, no zoom: every point stays - with shift 0 exactly where it was, and a shift only moves it.
+        let (x, y) = perspective_forward(200, 160, 0.0, 0.0, 100.0, 0.0, 0.0, 37.0, 51.0).unwrap();
         assert!((x - 37.0).abs() < 1e-3 && (y - 51.0).abs() < 1e-3);
+        let (x, y) = perspective_forward(200, 160, 0.0, 0.0, 100.0, 100.0, 100.0, 37.0, 51.0).unwrap();
+        assert!((x - (37.0 + 100.0)).abs() < 1e-3 && (y - (51.0 + 80.0)).abs() < 1e-3, "100 = half the canvas: ({x}, {y})");
     }
 
     #[test]
     fn fisheye_zero_is_an_exact_copy_and_the_centre_stays_put() {
         let p = sample();
-        assert_eq!(fisheye(&p, 0.0), p);
+        assert_eq!(fisheye(&p, 0.0, 0.0, 0.0), p);
         let (mut rgba, w, h) = (Vec::new(), 101u32, 101u32);
         for y in 0..h {
             for x in 0..w {
@@ -399,7 +415,7 @@ mod tests {
         let p = Pixels::new(w, h, rgba);
         let mid = ((50 * w + 50) * 4) as usize;
         for amount in [60.0, -60.0, 100.0, -100.0] {
-            let out = fisheye(&p, amount);
+            let out = fisheye(&p, amount, 0.0, 0.0);
             assert_eq!(&out.rgba[mid..mid + 4], &p.rgba[mid..mid + 4], "amount {amount}");
         }
     }
@@ -410,8 +426,8 @@ mod tests {
         let points = [(0.0f32, 0.0f32), (50.0, 40.0), (200.0, 150.0), (100.0, 75.0), (170.0, 20.0)];
         for amount in [-100.0f32, -60.0, -20.0, 20.0, 60.0, 100.0] {
             for (x, y) in points {
-                let (sx, sy) = fisheye_inverse_point(w, h, amount, x, y);
-                let (fx, fy) = fisheye_forward(w, h, amount, sx, sy);
+                let (sx, sy) = fisheye_inverse_point(w, h, amount, 0.0, 0.0, x, y);
+                let (fx, fy) = fisheye_forward(w, h, amount, 0.0, 0.0, sx, sy);
                 assert!((fx - x).abs() < 2e-3 && (fy - y).abs() < 2e-3, "{amount}: ({x},{y}) -> ({sx},{sy}) -> ({fx},{fy})");
             }
         }
@@ -432,7 +448,7 @@ mod tests {
         }
         let p = Pixels::new(w, h, rgba);
         // The first pass must really bend the line (otherwise the round trip below tests nothing).
-        let bent = fisheye(&p, 60.0);
+        let bent = fisheye(&p, 60.0, 0.0, 0.0);
         let line_at = |img: &Pixels, x: u32| {
             let mut best = (0u32, 0u8);
             for y in 10..110 {
@@ -445,7 +461,7 @@ mod tests {
         };
         let straight_level = line_at(&bent, 80);
         assert!(line_at(&bent, 40).abs_diff(straight_level) > 1 || line_at(&bent, 120).abs_diff(straight_level) > 1, "the bend left the line straight");
-        let back = fisheye(&bent, -60.0);
+        let back = fisheye(&bent, -60.0, 0.0, 0.0);
         // The outer ring samples beyond the bent picture; compare the part that stays inside.
         let (mut se, mut n) = (0.0f64, 0u64);
         for y in 20..100 {
@@ -473,13 +489,13 @@ mod tests {
         let (w, h) = (101u32, 101u32);
         let centre = (50.0f32, 50.0f32);
         for amount in [60.0f32, -60.0] {
-            assert_eq!(fisheye_inverse_point(w, h, amount, centre.0, centre.1), centre);
-            assert_eq!(fisheye_forward(w, h, amount, centre.0, centre.1), centre);
+            assert_eq!(fisheye_inverse_point(w, h, amount, 0.0, 0.0, centre.0, centre.1), centre);
+            assert_eq!(fisheye_forward(w, h, amount, 0.0, 0.0, centre.0, centre.1), centre);
         }
         // Displacement grows with the strength, in both directions.
         for sign in [1.0f32, -1.0] {
             let distance = |a: f32| {
-                let (x, y) = fisheye_forward(w, h, sign * a, 0.0, 0.0);
+                let (x, y) = fisheye_forward(w, h, sign * a, 0.0, 0.0, 0.0, 0.0);
                 ((x - centre.0).powi(2) + (y - centre.1).powi(2)).sqrt()
             };
             let base = centre.0 * 2f32.sqrt();
@@ -488,12 +504,35 @@ mod tests {
         }
         // A square picture moves all four corners by the same amount: the map is radial.
         for amount in [60.0f32, -60.0] {
-            let q = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)].map(|(x, y)| fisheye_forward(w, h, amount, x, y));
+            let q = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)].map(|(x, y)| fisheye_forward(w, h, amount, 0.0, 0.0, x, y));
             let d = |p: (f32, f32)| ((p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2)).sqrt();
             for corner in q {
                 assert!((d(corner) - d(q[0])).abs() < 1e-3, "{amount}: {q:?}");
             }
         }
+    }
+
+    #[test]
+    fn fisheye_centre_moves_the_radius_and_the_chosen_centre_stays_put() {
+        let (w, h) = (201u32, 151u32);
+        // Centre 0 is the middle, 100 an edge (the tests above run at 0 and are unchanged by the new arguments).
+        for (cx, cy) in [(0.0f32, 0.0f32), (60.0, -40.0), (-100.0, 100.0)] {
+            let centre = ((w - 1) as f32 / 2.0 * (1.0 + cx / 100.0), (h - 1) as f32 / 2.0 * (1.0 + cy / 100.0));
+            for amount in [60.0f32, -60.0] {
+                assert_eq!(fisheye_inverse_point(w, h, amount, cx, cy, centre.0, centre.1), centre);
+                assert_eq!(fisheye_forward(w, h, amount, cx, cy, centre.0, centre.1), centre);
+                // Forward still undoes the inverse with the centre away from the middle.
+                for (x, y) in [(30.0f32, 120.0f32), (190.0, 10.0), (100.0, 75.0)] {
+                    let (sx, sy) = fisheye_inverse_point(w, h, amount, cx, cy, x, y);
+                    let (fx, fy) = fisheye_forward(w, h, amount, cx, cy, sx, sy);
+                    assert!((fx - x).abs() < 4e-3 && (fy - y).abs() < 4e-3, "{cx},{cy} {amount}: ({x},{y}) -> ({sx},{sy}) -> ({fx},{fy})");
+                }
+            }
+        }
+        // 100 is really the edge: the centre sits at the last pixel.
+        assert_eq!(fisheye_centre(201, 151, 100.0, 100.0), (200.0, 150.0));
+        assert_eq!(fisheye_centre(201, 151, -100.0, -100.0), (0.0, 0.0));
+        assert_eq!(fisheye_centre(201, 151, 0.0, 0.0), (100.0, 75.0));
     }
 
     /// 3x2 picture with a distinct colour per pixel: red channel = x + 10*y.

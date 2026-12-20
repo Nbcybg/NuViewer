@@ -41,6 +41,7 @@ try {
     Check 'Ctrl+V opens a file another program put on the clipboard' ($null -ne $ok) $gp.MainWindowTitle
 } finally {
     if (-not $gp.HasExited) { Stop-Process -Id $gp.Id -Force }
+    Stop-Started
     Start-Sleep -Milliseconds 300
     Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
 }

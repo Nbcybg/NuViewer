@@ -151,6 +151,7 @@ impl App {
         self.rename = None;
         self.hud.info_for = None;
         self.folder = list;
+        self.missing_file = None;
         self.doc_page = 1;
         self.doc_total = None;
         self.reset_document_detail();
@@ -246,7 +247,7 @@ impl App {
         self.read_settle(); // read mode: the current page must start its spread
         if self.folder.files.is_empty() {
             self.loader.request(Vec::new());
-            set_title(self.hwnd, "NuViewer — no images");
+            set_title(self.hwnd, &crate::hud::no_images_title());
             invalidate(self.hwnd);
         } else if self.mode == Mode::Viewer {
             // A rename keeps the same picture and a delete shows the next one: with the view locked the detail

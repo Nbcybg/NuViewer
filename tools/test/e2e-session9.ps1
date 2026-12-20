@@ -81,6 +81,7 @@ try {
     Close-Viewer
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:NUVIEWER_SETTINGS = $realSettings
     $env:LOCALAPPDATA = $realLocal

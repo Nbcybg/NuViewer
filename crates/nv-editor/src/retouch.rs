@@ -50,8 +50,9 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How much each pixel of `rect` is covered by a round soft brush dragged along `pts`.
-fn brush_coverage(pts: &[(f32, f32)], r: f32, rect: &Rect) -> Vec<f32> {
+/// How much each pixel of `rect` is covered by a round brush dragged along `pts`. `feather` is the share of the radius that
+/// fades out (0 = a hard edge); the old fixed edge (fade from 55% of the radius) is feather 0.45.
+fn brush_coverage(pts: &[(f32, f32)], r: f32, feather: f32, rect: &Rect) -> Vec<f32> {
     let (rw, rh) = (rect.w(), rect.h());
     let mut m = vec![0.0f32; rw * rh];
     let step = (r * 0.25).max(1.0);
@@ -66,7 +67,7 @@ fn brush_coverage(pts: &[(f32, f32)], r: f32, rect: &Rect) -> Vec<f32> {
                 if d >= r {
                     continue;
                 }
-                let a = 1.0 - smoothstep(0.55 * r, r, d);
+                let a = 1.0 - smoothstep((1.0 - feather.clamp(0.0, 1.0)) * r, r, d);
                 let i = (y - rect.y0) as usize * rw + (x - rect.x0) as usize;
                 if a > m[i] {
                     m[i] = a;
@@ -159,6 +160,17 @@ fn shifted(p: &Pixels, rect: &Rect, offset: (f32, f32)) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A coverage plane as the stroke's opacity leaves it: coverage x opacity is how much of the repair is mixed in, so
+/// opacity 0 touches nothing and opacity 1 is exactly the old result.
+fn faded(mut cover: Vec<f32>, opacity: f32) -> Vec<f32> {
+    if opacity < 1.0 {
+        for c in &mut cover {
+            *c *= opacity.clamp(0.0, 1.0);
+        }
+    }
+    cover
 }
 
 /// Put `new` (RGBA, laid out like `rect`) into the picture, weighted by `cover`.
@@ -279,11 +291,11 @@ fn push_pull(val: &mut [f32], known: &[f32], w: usize, h: usize) {
     val.copy_from_slice(&levels[0].v);
 }
 
-fn remove(p: &mut Pixels, pts: &[(f32, f32)], r: f32) {
+fn remove(p: &mut Pixels, pts: &[(f32, f32)], r: f32, feather: f32, opacity: f32) {
     let Some(rect) = rect_of(pts, r * 2.0, p.w, p.h) else { return };
     let (rw, rh) = (rect.w(), rect.h());
     // Cover over the whole region (the brush is `r` wide; the margin gives the fill something to learn from).
-    let cover = brush_coverage(pts, r, &rect);
+    let cover = brush_coverage(pts, r, feather, &rect);
     let known: Vec<f32> = cover.iter().map(|&c| if c > 0.45 { 0.0 } else { 1.0 }).collect();
     let mut val = vec![0.0f32; rw * rh * 3];
     for y in 0..rh {
@@ -321,10 +333,11 @@ fn remove(p: &mut Pixels, pts: &[(f32, f32)], r: f32) {
             }
         }
     }
-    blend_in(p, &rect, &new, &cover);
+    // The fill itself is complete (it learned from the whole painted area); the opacity only decides how much of it is mixed in.
+    blend_in(p, &rect, &new, &faded(cover, opacity));
 }
 
-fn red_eye(p: &mut Pixels, c: (f32, f32), r: f32) {
+fn red_eye(p: &mut Pixels, c: (f32, f32), r: f32, opacity: f32) {
     let Some(rect) = rect_of(&[c], r, p.w, p.h) else { return };
     for y in rect.y0..rect.y1 {
         for x in rect.x0..rect.x1 {
@@ -338,7 +351,7 @@ fn red_eye(p: &mut Pixels, c: (f32, f32), r: f32) {
             if redness < 1.4 || rr < 60.0 {
                 continue;
             }
-            let strength = (1.0 - smoothstep(0.6 * r, r, d)) * smoothstep(1.4, 2.2, redness);
+            let strength = (1.0 - smoothstep(0.6 * r, r, d)) * smoothstep(1.4, 2.2, redness) * opacity.clamp(0.0, 1.0);
             let target = (gg + bb) / 2.0 * 0.85;
             p.rgba[i] = (rr + (target.min(rr) - rr) * strength + 0.5) as u8;
         }
@@ -352,23 +365,24 @@ fn apply_stroke(p: &mut Pixels, s: &Retouch) {
         return;
     }
     let r = (s.radius * w.max(h) as f32).max(1.0);
+    let opacity = s.opacity.clamp(0.0, 1.0);
     match s.kind {
-        RetouchKind::Clone => clone_or_heal(p, &pts, s, |rect| brush_coverage(&pts, r, rect), r, false, 0.0),
-        RetouchKind::Heal => clone_or_heal(p, &pts, s, |rect| brush_coverage(&pts, r, rect), r, true, (r * 0.5).max(1.5)),
-        RetouchKind::Remove => remove(p, &pts, r),
+        RetouchKind::Clone => clone_or_heal(p, &pts, s, |rect| faded(brush_coverage(&pts, r, s.feather, rect), opacity), r, false, 0.0),
+        RetouchKind::Heal => clone_or_heal(p, &pts, s, |rect| faded(brush_coverage(&pts, r, s.feather, rect), opacity), r, true, (r * 0.5).max(1.5)),
+        RetouchKind::Remove => remove(p, &pts, r, s.feather, opacity),
         RetouchKind::Patch => {
             if pts.len() >= 3 {
-                clone_or_heal(p, &pts, s, |rect| polygon_coverage(&pts, r, rect), r, true, (r * 0.8).max(2.0));
+                clone_or_heal(p, &pts, s, |rect| faded(polygon_coverage(&pts, r, rect), opacity), r, true, (r * 0.8).max(2.0));
             }
         }
-        RetouchKind::RedEye => red_eye(p, pts[0], r),
+        RetouchKind::RedEye => red_eye(p, pts[0], r, opacity),
     }
 }
 
-/// All the strokes, in order, on a copy of `src`.
+/// All the strokes, in order, on a copy of `src`. Strokes switched off are skipped (but stay in the list).
 pub fn apply(src: &Pixels, strokes: &[Retouch]) -> Pixels {
     let mut cur = src.clone();
-    for s in strokes {
+    for s in strokes.iter().filter(|s| s.on) {
         apply_stroke(&mut cur, s);
     }
     cur
@@ -400,7 +414,7 @@ mod tests {
     }
 
     fn stroke(kind: RetouchKind, radius: f32, source: Option<(f32, f32)>, pts: &[(f32, f32)]) -> Retouch {
-        Retouch { kind, radius, source, points: pts.iter().map(|&(x, y)| (x / 160.0, y / 80.0)).collect() }
+        Retouch { kind, radius, feather: crate::recipe::OLD_RETOUCH_FEATHER, opacity: 1.0, on: true, source, points: pts.iter().map(|&(x, y)| (x / 160.0, y / 80.0)).collect() }
     }
 
     #[test]
@@ -466,11 +480,86 @@ mod tests {
         }
         // Everything is red; only inside the radius may change.
         let p = Pixels::new(w, h, v);
-        let s = Retouch { kind: RetouchKind::RedEye, radius: 8.0 / 60.0, source: None, points: vec![(0.5, 0.5)] };
+        let s = Retouch { kind: RetouchKind::RedEye, radius: 8.0 / 60.0, feather: crate::recipe::OLD_RETOUCH_FEATHER, opacity: 1.0, on: true, source: None, points: vec![(0.5, 0.5)] };
         let out = apply(&p, &[s]);
         let px = |q: &Pixels, x: u32, y: u32| q.rgba[((y * w + x) * 4) as usize];
         assert!(px(&out, 30, 20) < 100, "red removed in the centre: {}", px(&out, 30, 20));
         assert_eq!(px(&out, 2, 2), 200, "outside the circle untouched");
+    }
+
+    #[test]
+    fn feather_zero_is_a_hard_edge_and_more_feather_is_softer() {
+        let rect = Rect { x0: 0, y0: 0, x1: 64, y1: 64 };
+        // The brush centre sits on a pixel corner, so the pixel at (41, 32) is exactly 0.9 r (9 px of r = 10) away.
+        let pts = [(32.5f32, 32.5f32)];
+        let (x, y) = (41usize, 32usize);
+        let at = |feather: f32| brush_coverage(&pts, 10.0, feather, &rect)[y * 64 + x];
+        assert_eq!(at(0.0), 1.0, "a hard brush covers everything inside the radius");
+        let (soft20, soft50, soft80) = (at(0.2), at(0.5), at(0.8));
+        assert!(soft20 > soft50 && soft50 > soft80, "more feather, less coverage: {soft20} {soft50} {soft80}");
+        assert!(soft80 < 0.5, "at 0.9 r a very soft brush has mostly faded: {soft80}");
+        // The middle is full for every feather, and beyond the radius nothing is covered.
+        for f in [0.0f32, 0.8] {
+            assert_eq!(brush_coverage(&pts, 10.0, f, &rect)[32 * 64 + 32], 1.0);
+            assert_eq!(brush_coverage(&pts, 10.0, f, &rect)[32 * 64 + 44], 0.0);
+        }
+    }
+
+    #[test]
+    fn a_stroke_switched_off_changes_nothing() {
+        let p = picture();
+        let mut s = stroke(RetouchKind::Clone, 8.0 / 160.0, Some((60.0 / 160.0, 30.0 / 80.0)), &[(40.0, 30.0)]);
+        s.on = false;
+        assert_eq!(apply(&p, std::slice::from_ref(&s)), p);
+        s.on = true;
+        assert_ne!(apply(&p, &[s]), p, "on again it paints");
+    }
+
+    #[test]
+    fn opacity_fades_a_stroke_for_every_kind() {
+        let p = picture();
+        let lasso = [(94.0, 24.0), (106.0, 24.0), (106.0, 36.0), (94.0, 36.0)];
+        let strokes = [
+            stroke(RetouchKind::Clone, 8.0 / 160.0, Some((60.0 / 160.0, 30.0 / 80.0)), &[(40.0, 30.0)]),
+            stroke(RetouchKind::Heal, 8.0 / 160.0, Some((100.0 / 160.0, 30.0 / 80.0)), &[(40.0, 30.0)]),
+            stroke(RetouchKind::Remove, 8.0 / 160.0, None, &[(40.0, 30.0)]),
+            stroke(RetouchKind::Patch, 3.0 / 160.0, Some((60.0 / 160.0, 50.0 / 80.0)), &lasso),
+        ];
+        for base in strokes {
+            let full = apply(&p, std::slice::from_ref(&base));
+            assert_ne!(full, p, "{:?} does something at full strength", base.kind);
+            // Opacity 0 is no change at all.
+            let mut off = base.clone();
+            off.opacity = 0.0;
+            assert_eq!(apply(&p, std::slice::from_ref(&off)), p, "{:?} at 0 changed something", base.kind);
+            // Half lies between the picture and the full stroke, pixel by pixel (rounding allows one step).
+            let mut half = base.clone();
+            half.opacity = 0.5;
+            let mixed = apply(&p, std::slice::from_ref(&half));
+            for i in 0..p.rgba.len() {
+                let (o, f, m) = (p.rgba[i] as i32, full.rgba[i] as i32, mixed.rgba[i] as i32);
+                assert!(m >= o.min(f) - 1 && m <= o.max(f) + 1, "{:?}: pixel {i} is not between {o} and {f}: {m}", base.kind);
+            }
+            assert_ne!(mixed, p, "{:?} at 0.5 changed nothing", base.kind);
+            assert_ne!(mixed, full, "{:?} at 0.5 is the full stroke", base.kind);
+        }
+    }
+
+    #[test]
+    fn opacity_fades_a_red_eye_stroke_too() {
+        let (w, h) = (60u32, 40u32);
+        let p = Pixels::new(w, h, (0..w * h).flat_map(|_| [200u8, 40, 40, 255]).collect());
+        let base = Retouch { kind: RetouchKind::RedEye, radius: 8.0 / 60.0, feather: crate::recipe::OLD_RETOUCH_FEATHER, opacity: 1.0, on: true, source: None, points: vec![(0.5, 0.5)] };
+        let px = |q: &Pixels, x: u32, y: u32| q.rgba[((y * w + x) * 4) as usize] as i32;
+        let full = apply(&p, std::slice::from_ref(&base));
+        let mut off = base.clone();
+        off.opacity = 0.0;
+        assert_eq!(apply(&p, std::slice::from_ref(&off)), p, "opacity 0 changes nothing");
+        let mut half = base.clone();
+        half.opacity = 0.5;
+        let mixed = apply(&p, std::slice::from_ref(&half));
+        assert_eq!(px(&mixed, 2, 2), px(&p, 2, 2), "outside the circle untouched");
+        assert!(px(&full, 30, 20) < px(&mixed, 30, 20) && px(&mixed, 30, 20) < px(&p, 30, 20), "half is between: {} {} {}", px(&p, 30, 20), px(&mixed, 30, 20), px(&full, 30, 20));
     }
 
     #[test]

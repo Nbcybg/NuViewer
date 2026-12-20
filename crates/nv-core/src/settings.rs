@@ -511,6 +511,8 @@ impl Settings {
     }
 
     pub fn parse(text: &str) -> Settings {
+        // Notepad can save the file with a byte order mark: without this the first line was lost.
+        let text = text.trim_start_matches('\u{feff}');
         let mut s = Settings::default();
         let mut external: Vec<(usize, Option<String>, Option<String>)> = Vec::new();
         for line in text.lines() {
@@ -779,6 +781,11 @@ mod tests {
     fn defaults_round_trip_through_the_file_format() {
         let d = Settings::default();
         assert_eq!(Settings::parse(&d.serialize()), d);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        assert_eq!(Settings::parse("\u{feff}canvas = 203040\n").canvas, 0x203040);
     }
 
     #[test]

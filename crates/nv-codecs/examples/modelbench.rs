@@ -19,10 +19,11 @@ fn main() {
     println!("load {:.0} ms: {} triangles, {} vertices, {} textures", t.elapsed().as_secs_f64() * 1000.0, mesh.triangles(), mesh.positions.len(), mesh.textures.len());
     let t = Instant::now();
     let light = proxy_mesh(&mesh, 45_000);
+    let light_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     let fine = proxy_mesh(&mesh, 260_000);
     println!("fine copy {:.0} ms: {} triangles", t.elapsed().as_secs_f64() * 1000.0, fine.as_ref().map(|m| m.triangles()).unwrap_or(0));
-    println!("light copy {:.0} ms: {} triangles", t.elapsed().as_secs_f64() * 1000.0, light.as_ref().map(|m| m.triangles()).unwrap_or(0));
+    println!("light copy {light_ms:.0} ms: {} triangles", light.as_ref().map(|m| m.triangles()).unwrap_or(0));
     let o = Orbit { yaw: 0.8, ..Orbit::default() };
     let (w, h) = (420, 420);
     let t = Instant::now();

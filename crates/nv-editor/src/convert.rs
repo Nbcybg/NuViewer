@@ -146,6 +146,10 @@ pub fn encode(p: &Pixels, out: Out, bg: [u8; 3], exif: Option<&[u8]>) -> Result<
             Ok(b)
         }
         Out::Tga => {
+            // The header keeps the size in 16 bits: a wider or taller picture would be written as a broken file.
+            if p.w > 65_535 || p.h > 65_535 {
+                return Err(format!("{}x{} is too large for a TGA (65535 pixels a side)", p.w, p.h));
+            }
             // Uncompressed 32-bit true colour, top-left origin.
             let mut b = Vec::with_capacity(18 + p.rgba.len());
             b.extend([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -247,6 +251,19 @@ mod tests {
         let qoi = encode(&p, Out::Qoi, [255; 3], None).unwrap();
         assert_eq!(&qoi[0..4], b"qoif");
         assert_eq!(&qoi[qoi.len() - 8..], &[0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn a_picture_too_large_for_the_16_bit_header_is_refused() {
+        // Tall 1 px: the size is the point, not the memory.
+        let p = gradient(65_536, 1);
+        let e = encode(&p, Out::Tga, [255; 3], None).unwrap_err();
+        assert!(e.contains("too large for a TGA"), "{e}");
+        // One pixel less fits, and the header keeps the size.
+        let p = gradient(65_535, 1);
+        let tga = encode(&p, Out::Tga, [255; 3], None).unwrap();
+        assert_eq!(u16::from_le_bytes(tga[12..14].try_into().unwrap()), 65_535);
+        assert_eq!(tga.len(), 18 + 65_535 * 4);
     }
 
     #[test]

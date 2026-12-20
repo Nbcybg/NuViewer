@@ -8,7 +8,7 @@ button launches it elevated (Windows UAC prompt), falling back to a signature-ve
 download cached in `%LOCALAPPDATA%\NuViewer\tools\` if the bundled copy is missing.
 `NUIMPORTER_ZADIG` overrides the path.
 
-Replacing a camera's driver with WinUSB stops vendor software (EOS Utility, EDSDK,
+Replacing a camera's driver with WinUSB stops the camera maker's own software (and
 Explorer card browsing) from seeing that camera until the driver is rolled back
 (Device Manager → device → Driver → Roll Back Driver). See
 `docs/third-party/zadig-NOTICE.txt`. Source: https://github.com/pbatard/libwdi (GPL v3).

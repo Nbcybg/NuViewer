@@ -47,7 +47,7 @@ Start-Sleep -Milliseconds 1200
 function GT { $gp.Refresh(); $gp.MainWindowTitle }
 function Inject([int]$vk, [int]$mods = 0, [int]$wait = 400) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
 function Typed([string]$s) { foreach ($c in $s.ToCharArray()) { [void][In]::PostMessage($script:win, 0x0102, [IntPtr][int]$c, [IntPtr]::Zero); Start-Sleep -Milliseconds 40 }; Start-Sleep -Milliseconds 200 }
-function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
 function Form-Wait { Wait-Until { $f = [Top]::Form($gp.Id); if ($f -ne [IntPtr]::Zero) { $f } } 6000 }
 function Set-Edit([IntPtr]$form, [int]$id, [string]$text) { $c = [In]::Children($form) | Where-Object { $_.Id -eq $id } | Select-Object -First 1; [void][In]::SendMessage($c.H, 0x0C, [IntPtr]::Zero, $text) }
 function Set-Combo([IntPtr]$form, [int]$id, [int]$index) { $c = [In]::Children($form) | Where-Object { $_.Id -eq $id } | Select-Object -First 1; [void][In]::SendMessage($c.H, 0x014E, [IntPtr]$index, [IntPtr]::Zero) }
@@ -120,7 +120,7 @@ if ($zip) {
     $z = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
     Check 'zip holds the pictures' (($z.Entries | Where-Object { $_.Name -like '*.png' }).Count -ge 6) (($z.Entries | ForEach-Object { $_.FullName }) -join ',')
     $z.Dispose()
-}
+} else { Check 'zip holds the pictures' $false 'did not run: $zip' }
 
 # --- quick convert to PNG of a copy ... use JPEG batch convert dialog on 2 files
 Key 0x1B 200
@@ -135,11 +135,10 @@ if ($f) {
     Set-Edit $f 28 '100'
     Set-Edit $f 14 '_web'
     Press $f 1
-    Start-Sleep -Milliseconds 1800
-    $j = Get-ChildItem $root -Filter '*_web.jpg'
-    Check 'batch convert wrote the JPEGs' ($j.Count -ge 2) ((Get-ChildItem $root).Name -join ',')
+    $j = Wait-Until { $x = @(Get-ChildItem $root -Filter '*_web.jpg'); if ($x.Count -ge 2) { $x } } 15000
+    Check 'batch convert wrote the JPEGs' ($null -ne $j) ((Get-ChildItem $root).Name -join ',')
     if ($j.Count -gt 0) { $img = [System.Drawing.Image]::FromFile($j[0].FullName); Check 'resized to 100 px longest side' (($img.Width -eq 100) -or ($img.Height -eq 100)) "$($img.Width)x$($img.Height)"; $img.Dispose() }
-}
+} else { Check 'batch convert wrote the JPEGs' $false 'did not run: $f' }
 
 # --- the same conversion again with "skip already converted" ticked, in a folder of its own so
 # the rest of this script sees exactly the files it saw before
@@ -160,8 +159,8 @@ if ($f) {
     Set-Edit $f 28 '100'
     Set-Edit $f 14 '_web'
     Press $f 1
-    Start-Sleep -Milliseconds 1800
-    Check 'the first pass writes the files' ((Get-ChildItem $skipdir -Filter '*_web.jpg').Count -eq 3) ((Get-ChildItem $skipdir).Name -join ',')
+    $written = Wait-Until { if ((Get-ChildItem $skipdir -Filter '*_web.jpg').Count -eq 3) { $true } } 15000
+    Check 'the first pass writes the files' ($null -ne $written) ((Get-ChildItem $skipdir).Name -join ',')
     Inject 0x41 1
     Inject 0xFFF2 0 600
     $f = Form-Wait
@@ -171,15 +170,18 @@ if ($f) {
         Set-Edit $f 14 '_web'
         Press $f 35          # Skip pictures that are already converted
         Press $f 1
-        Start-Sleep -Milliseconds 2200
+        [void](Wait-Until {
+            $l = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'NuViewer\logs') -Filter 'convert-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
+            if ($l) { (Get-Content $l.FullName -Raw) -match '# summary: .*skipped=[1-9]' }
+        } 15000)
         $dups = @(Get-ChildItem $skipdir -Filter '* (2)*')
         Check 'skip already converted: no "(2)" copy' ($dups.Count -eq 0) (($dups | ForEach-Object Name) -join ',')
         $log = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'NuViewer\logs') -Filter 'convert-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1
         $text = if ($log) { Get-Content $log.FullName -Raw } else { '' }
         Check 'skip already converted: the log says SKIP' ($text -match "`tSKIP`t") ($log.Name)
         Check 'skip already converted: the summary counts it' ($text -match '# summary: .*skipped=[1-9]') ($log.Name)
-    }
-}
+    } else { Check 'skip already converted: no "(2)" copy' $false 'did not run: $f' }
+} else { Check 'the first pass writes the files' $false 'did not run: $f' }
 Inject 0x4C 1
 Typed $root
 Key 0x0D 1200
@@ -197,7 +199,7 @@ if ($f) {
     Start-Sleep -Milliseconds 900
     $names = (Get-ChildItem $root -File).Name
     Check 'batch rename numbered the files' (($names | Where-Object { $_ -like 'shot_*' }).Count -ge 8) ($names -join ',')
-}
+} else { Check 'batch rename numbered the files' $false 'did not run: $f' }
 
 # --- batch time stamp dialog
 Key 0x1B 200
@@ -211,7 +213,7 @@ if ($f) {
     Start-Sleep -Milliseconds 1500
     $m = (Get-ChildItem $root -File | Where-Object { $_.Extension -eq '.png' } | Select-Object -First 1)
     Check 'files got the date' ($m.LastWriteTime.Year -eq 2020 -and $m.LastWriteTime.Month -eq 2 -and $m.LastWriteTime.Day -eq 3) "$($m.LastWriteTime)"
-}
+} else { Check 'files got the date' $false 'did not run: $f' }
 
 # --- remove metadata dialog on a PNG with a text chunk is covered by unit tests; just check the dialog runs
 Key 0x1B 200
@@ -268,6 +270,7 @@ Alt-Enter; Check 'Alt+Enter 2: a captioned window in the middle' (Is-Window) (Re
 Alt-Enter; Check 'Alt+Enter 3: fullscreen again' (Is-Full) (Rect-Text)
 Alt-Enter; Check 'Alt+Enter 4: the window again, still in the middle' (Is-Window) (Rect-Text)
 $gp.Kill(); Start-Sleep -Milliseconds 400
+Stop-Started   # the next part starts a viewer that hands over to a gallery: no leftover may answer instead
 # NuViewer started on its own opens the gallery in the folder of last time; without one (first run / folder gone) in Pictures.
 $leaf = Split-Path $root -Leaf
 Set-Content $env:NUGALLERY_STATE "dir = $root`r`nview = thumbs`r`n" -Encoding ASCII
@@ -291,4 +294,6 @@ Check 'nuviewer.exe with no picture opens NuGallery' ($null -ne $g2)
 Start-Sleep -Milliseconds 500
 $vp.Refresh(); Check 'and the viewer process exits' $vp.HasExited
 if ($g2) { $g2.Kill() }
+Stop-Started
 Write-Host "pass=$script:pass fail=$script:fail"
+if ($script:fail) { exit 1 }

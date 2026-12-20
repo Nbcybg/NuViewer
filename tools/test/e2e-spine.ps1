@@ -69,8 +69,9 @@ if ($saved) {
     $bm = [System.Drawing.Bitmap]::FromFile($saved.FullName)
     Check 'and its corner is transparent' ($bm.GetPixel(2, 2).A -eq 0) "alpha $($bm.GetPixel(2, 2).A)"
     $bm.Dispose()
-}
+} else { Check 'and its corner is transparent' $false 'did not run: $saved' }
 Close-Viewer
+Stop-Started
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 if ($script:fail -gt 0) { exit 1 }

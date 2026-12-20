@@ -9,6 +9,7 @@ use crate::gfx::{self, pal, rgb, Text};
 use nv_codecs::Image;
 use nv_core::settings::Settings;
 use nv_editor::engine::{self, Frame};
+use nv_editor::preset::Preset;
 use nv_editor::recipe::{self, Group, Recipe, PARAMS, PARAM_COUNT, P};
 use nv_editor::{sidecar, Pixels};
 use nv_render::{GpuDevice, Renderer};
@@ -19,12 +20,13 @@ use std::time::{Duration, Instant};
 
 mod chrome;
 mod colourtool;
+mod device_lost;
 mod entry;
 mod heal;
 mod panel;
 mod tools;
 mod view;
-use nv_win::menubar::MenuBar;
+use nv_win::menubar::{MenuBar, Press};
 use panel::{Item, SECTION_NAMES, SECTION_PRESETS};
 use tools::{Mode, Tools, ID_WARP, ID_WHEEL, SECTION_CURVES, SECTION_HUECURVES, SECTION_WHEEL};
 use view::{View, ID_DETAIL, ID_DETAIL_ORIG, ID_SCOPE};
@@ -32,10 +34,21 @@ use view::{View, ID_DETAIL, ID_DETAIL_ORIG, ID_SCOPE};
 const ID_EDIT: u64 = 1;
 const ID_ORIG: u64 = 2;
 const TIMER_TOAST: u32 = 1;
+/// Retrying the graphics device after a loss (`device_lost::recover_device`).
+const TIMER_LOST: u32 = 2;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_TAB: u32 = 0x09;
 const VK_COMMA: u32 = 0xBC;
 const VK_PERIOD: u32 = 0xBE;
+
+/// The key-hint lines under the panel's Reset all / Save… buttons (one line each).
+const SHORTCUT_HINTS: [&str; 2] = [
+    "Tab panel · C original · S split · Y scope · X false colour",
+    "R crop · W white picker · A auto · wheel / 1 2 4 / F zoom · , . turn · H V flip · I invert",
+];
+/// Gap between the buttons and the first hint line, and between the hint lines (logical pixels).
+const HINT_GAP: f32 = 6.0;
+const HINT_STEP: f32 = 16.0;
 
 pub struct Options {
     pub windowed: bool,
@@ -134,6 +147,8 @@ pub struct App {
     wake: Arc<dyn Fn() + Send + Sync>,
     gpu_rx: mpsc::Receiver<Result<GpuDevice, String>>,
     renderer: Option<Renderer>,
+    /// Recovering from a lost graphics device (`device_lost.rs`).
+    lost: device_lost::DeviceLost,
     rx: mpsc::Receiver<Msg>,
     tx: mpsc::Sender<Msg>,
     text: Text,
@@ -159,6 +174,8 @@ pub struct App {
     render_gen: u64,
     /// The edited proxy, kept only until the GPU can take it (the CPU first frame).
     shown: Option<Pixels>,
+    /// A scope graph made before the GPU was up: uploaded as soon as it is.
+    pending_scope: Option<Pixels>,
 
     recipe: Recipe,
     /// What is already kept (the pair file, or nothing): a difference means unsaved edits.
@@ -183,7 +200,9 @@ pub struct App {
     /// coordinates assume (`NUEDITOR_TEST=1`; `NUEDITOR_TEST=dock` runs the real layout with the test state line).
     legacy_layout: bool,
     export_ui: panel::ExportUi,
-    presets: Vec<nv_editor::preset::Preset>,
+    presets: Vec<Preset>,
+    /// Presets saved outside the presets folder in this session: listed too, so they can be applied (not kept on restart).
+    outside_presets: Vec<Preset>,
     /// The `Num` item being dragged (index into the layout's items).
     item_drag: Option<usize>,
     drag: Option<usize>,
@@ -208,6 +227,13 @@ pub struct App {
 
 fn contains(r: [f32; 4], x: f32, y: f32) -> bool {
     gfx::contains(r, x, y)
+}
+
+/// Top of the panel's Reset all / Save… buttons: the key-hint lines under them and a small bottom margin fit in `h`.
+fn buttons_top(h: f32, d: f32) -> f32 {
+    let lh = gfx::line_h((10.0 * d).round() as i32);
+    let hints = HINT_GAP * d + HINT_STEP * d * (SHORTCUT_HINTS.len() - 1) as f32 + lh;
+    h - 2.0 * d - hints - 34.0 * d
 }
 
 /// Does the quadrilateral cover the whole canvas (nothing turned or tilted, so there is no edge worth drawing)?
@@ -251,6 +277,7 @@ impl App {
             wake,
             gpu_rx,
             renderer: None,
+            lost: device_lost::DeviceLost::new(),
             rx,
             tx,
             text: Text::default(),
@@ -268,6 +295,7 @@ impl App {
             jobs,
             render_gen: 0,
             shown: None,
+            pending_scope: None,
             recipe: Recipe::default(),
             kept: Recipe::default(),
             undo: Vec::new(),
@@ -284,6 +312,7 @@ impl App {
             legacy_layout,
             export_ui,
             presets: Vec::new(),
+            outside_presets: Vec::new(),
             item_drag: None,
             drag: None,
             hot: None,
@@ -309,6 +338,7 @@ impl App {
                 if let Some(r) = &mut self.renderer {
                     let _ = r.resize(width, height);
                 }
+                self.recover_device(); // the resize may have found the device gone
                 if self.ensure_proxy() {
                     self.rerender();
                 }
@@ -327,6 +357,15 @@ impl App {
                 nv_win::kill_timer(self.hwnd, TIMER_TOAST);
                 self.toast = None;
                 invalidate(self.hwnd);
+            }
+            Event::Timer(TIMER_LOST) => self.recover_device(),
+            // Test hook (only reachable through WM_NV_INJECT_KEY; no real key has this code): the graphics device is
+            // lost as if the driver had restarted, so the recovery can be run.
+            Event::Key(0xFF20) => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.simulate_loss();
+                }
+                self.recover_device();
             }
             Event::Key(vk) => {
                 if !self.entry_key(vk) {
@@ -351,10 +390,8 @@ impl App {
                 if self.colour_press(x, y) {
                     return;
                 }
-                let bar_h = self.menubar.height(self.dpi);
-                if self.menubar.visible() && (y as f32) < bar_h {
-                    if let Some(n) = self.menubar.nav_hit(x as f32, y as f32, self.dpi) {
-                        self.menubar.close();
+                match self.menubar.press(x, y, self.dpi) {
+                    Press::Nav(n) => {
                         let origin = self.opts.origin;
                         if n == nv_win::menubar::Nav::Close {
                             self.opts.origin = flow::Origin::Nowhere; // close for good: nothing is brought back
@@ -365,18 +402,15 @@ impl App {
                             self.opts.origin = origin;
                         }
                         invalidate(self.hwnd);
-                    } else if let Some(i) = self.menubar.hit(x as f32, y as f32) {
-                        self.open_menu(i);
-                    } else {
-                        self.menubar.close();
-                        invalidate(self.hwnd);
                     }
-                } else if self.menubar.keyboard() {
-                    self.menubar.close();
-                    invalidate(self.hwnd);
-                } else if self.chrome_press(x, y) {
-                } else if !self.tool_press(x, y, ctrl) && !self.press_image(x, y) {
-                    self.press(x, y);
+                    Press::Title(i) => self.open_menu(i),
+                    Press::Strip | Press::LetGo => invalidate(self.hwnd),
+                    Press::Off => {
+                        if self.chrome_press(x, y) {
+                        } else if !self.tool_press(x, y, ctrl) && !self.press_image(x, y) {
+                            self.press(x, y);
+                        }
+                    }
                 }
             }
             Event::MouseMove { x, y, left_down } => {
@@ -469,10 +503,13 @@ impl App {
 
     /// Worker threads finished something: the GPU device, or the picture.
     fn poll(&mut self) {
+        self.recover_device(); // the device-removed wait wakes us here
         if self.renderer.is_none() {
             match self.gpu_rx.try_recv() {
                 Ok(Ok(gpu)) => match Renderer::from_device(gpu, self.hwnd, self.size.0, self.size.1) {
-                    Ok(r) => {
+                    Ok(mut r) => {
+                        // The driver's "device removed" event wakes the window, so a loss is noticed without a frame being drawn.
+                        r.watch_loss(self.wake.clone());
                         self.renderer = Some(r);
                         self.upload_all();
                     }
@@ -636,7 +673,10 @@ impl App {
             let mut img = Image::new(out.w, out.h, out.rgba);
             img.srgb_to_output();
             if let Err(e) = r.upload(ID_EDIT, &img) {
-                self.error = Some(format!("upload: {e}"));
+                // A lost device is not an error of the picture: the recovery renders it again.
+                if !r.is_lost() {
+                    self.error = Some(format!("upload: {e}"));
+                }
             }
         } else {
             self.shown = Some(out);
@@ -646,7 +686,17 @@ impl App {
 
     /// Build the cropped / turned picture at screen size from the full picture when the crop, angle or flips changed.
     fn ensure_geo(&mut self, rec: &Recipe) {
-        let key = format!("{:?}", (rec.get(P::Angle).to_bits(), rec.quarter_turns, rec.flip_h, rec.flip_v, rec.crop.map(|c| (c.x.to_bits(), c.y.to_bits(), c.w.to_bits(), c.h.to_bits())), &rec.retouch, self.size, self.panel));
+        // Everything `apply_geometry` below reads (as bits: f32 is not Eq), so a change in any of it rebuilds the picture.
+        let bits: Vec<u32> = [P::Angle, P::Pitch, P::Yaw, P::Zoom, P::ShiftX, P::ShiftY, P::Fisheye, P::FisheyeCx, P::FisheyeCy].iter().map(|&p| rec.get(p).to_bits()).collect();
+        let key = format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            bits,
+            &rec.retouch,
+            rec.crop.map(|c| (c.x.to_bits(), c.y.to_bits(), c.w.to_bits(), c.h.to_bits())),
+            (rec.quarter_turns, rec.flip_h, rec.flip_v),
+            self.size,
+            self.panel
+        );
         if matches!(&self.geo, Some((k, _)) if *k == key) {
             return;
         }
@@ -674,6 +724,11 @@ impl App {
             let mut img = Image::new(p.w, p.h, p.rgba.clone());
             img.srgb_to_output();
             let _ = r.upload(ID_ORIG, &img);
+        }
+        // The graph the CPU first frame made (or the last one after a scope switch): the GPU can take it now.
+        if let Some(bmp) = self.pending_scope.take() {
+            let img = Image::new(bmp.w, bmp.h, bmp.rgba);
+            let _ = r.upload(ID_SCOPE, &img);
         }
         if let Some(out) = self.shown.take() {
             let mut img = Image::new(out.w, out.h, out.rgba);
@@ -852,6 +907,7 @@ impl App {
     fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.recipe, prev));
+            self.tools.selected_stroke = None; // it may point at another stroke now
             self.changed();
         }
     }
@@ -859,6 +915,7 @@ impl App {
     fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.recipe, next));
+            self.tools.selected_stroke = None;
             self.changed();
         }
     }
@@ -1189,7 +1246,9 @@ impl App {
         let area = self.area();
         let panel = if self.panel { [w - 300.0 * d, 0.0, w, h] } else { [w, 0.0, w, h] };
         let (pad, head_h, row_h) = (14.0 * d, 30.0 * d, 44.0 * d);
-        let by = h - 48.0 * d;
+        // The Reset all / Save… buttons sit above their key-hint lines, which must stay inside the client: at 1280x800
+        // the second line used to run off the bottom edge (half of it was cut).
+        let by = buttons_top(h, d);
         // The graph dock sits under the file name: four tabs, and (unless Off) the graph itself.
         let dock_h = self.dock_h();
         let dock = [panel[0], 50.0 * d, panel[2], 50.0 * d + dock_h];
@@ -1348,6 +1407,7 @@ impl App {
     // ------------------------------------------------------------------------------------------ drawing
 
     fn draw(&mut self) {
+        self.recover_device(); // a loss noticed since the last frame gets its new device here
         if self.renderer.is_none() {
             if self.shown.is_some() {
                 self.paint_cpu();
@@ -1388,6 +1448,7 @@ impl App {
             _ => None,
         };
         let overlay = self.heal_overlay();
+        let selected = self.selected_outline();
         // The colour checker's corners, as window points (the recipe may have turned, flipped or cropped the picture).
         let chart_pts: Vec<(f32, f32)> = if mode == Mode::Chart { self.tools.chart.iter().filter_map(|&(sx, sy)| self.source_to_screen(sx, sy)).collect() } else { Vec::new() };
         // The whole picture with its outline and the crop frame: in the crop tool and while Composition is open.
@@ -1473,6 +1534,11 @@ impl App {
         if let (true, Some(o)) = (drew, &overlay) {
             r.set_clip(Some(l.area));
             heal::draw_heal(r, o, d);
+            r.set_clip(None);
+        }
+        if let (true, Some(sel)) = (drew, &selected) {
+            r.set_clip(Some(l.area));
+            heal::draw_selected(r, sel, d);
             r.set_clip(None);
         }
         if drew && split {
@@ -1604,11 +1670,11 @@ impl App {
                 let _ = r.fill_rect(rect, fill);
                 self.text.draw_centered_tr(r, label, px(13.0), (rect[0] + rect[2]) / 2.0, rect[1] + 8.0 * d, text_c);
             }
-            let shortcuts = ["Tab panel · C original · S split · Y scope · X false colour", "R crop · W white picker · A auto · wheel / 1 2 4 / F zoom · , . turn · H V flip · I invert"];
+            let shortcuts = SHORTCUT_HINTS;
             for (j, line) in shortcuts.iter().enumerate() {
                 // Fit the hint into the panel instead of letting it run off its right edge.
                 let fitted = self.text.fit(line, px(10.0), (l.panel[2] - l.panel[0] - 24.0 * d) as i32);
-                self.text.draw_tr(r, &fitted, px(10.0), l.panel[0] + 14.0 * d, l.save[3] + (6.0 + 16.0 * j as f32) * d, dim_c);
+                self.text.draw_tr(r, &fitted, px(10.0), l.panel[0] + 14.0 * d, l.save[3] + (HINT_GAP + HINT_STEP * j as f32) * d, dim_c);
             }
         }
 
@@ -1677,4 +1743,21 @@ impl App {
 #[allow(dead_code)]
 fn _unused(_: &Path) {
     let _ = PARAM_COUNT;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_key_hints_fit_under_the_panel_buttons_at_every_scale() {
+        for d in [1.0f32, 1.25, 1.5, 2.0] {
+            let h = 800.0 * d;
+            let by = buttons_top(h, d);
+            assert!(by > 200.0 * d, "the panel content keeps its room at scale {d}");
+            let lh = gfx::line_h((10.0 * d).round() as i32);
+            let hint_bottom = by + 34.0 * d + HINT_GAP * d + HINT_STEP * d * (SHORTCUT_HINTS.len() - 1) as f32 + lh;
+            assert!(hint_bottom <= h - d, "scale {d}: the hints end at {hint_bottom}, the client is {h}");
+        }
+    }
 }

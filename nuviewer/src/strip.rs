@@ -23,6 +23,13 @@ const CHIP_GAP: f32 = 4.0;
 const MARGIN_ROWS: usize = 3;
 /// How close to the right edge the pointer has to be to open the bar.
 const EDGE_PX: f32 = 6.0;
+/// The strip at the right edge that takes the mouse for the scroll bar (right of the thumbnails).
+const SB_W: f32 = 12.0;
+/// Width of the scroll thumb at rest, and while hovered or dragged.
+const SB_THUMB: f32 = 5.0;
+const SB_THUMB_HOT: f32 = 8.0;
+/// The thumb never gets shorter than this, so it stays easy to grab.
+const SB_MIN: f32 = 28.0;
 
 /// What the pointer can be over inside the strip.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -43,16 +50,49 @@ pub struct Strip {
     pub hot: Option<Hit>,
     /// The (first, last) rows last asked for, so a redraw does not ask again. `None` = ask again.
     pub requested: Option<(usize, usize)>,
+    /// While the scroll bar's thumb is dragged: where in the thumb the button went down (pointer y - thumb top).
+    pub sb_drag: Option<f32>,
+    /// The picture that was current when the user last scrolled the list by hand: it is not brought back into view
+    /// until the current picture changes.
+    pub scrolled_at: Option<usize>,
 }
 
 impl Strip {
     pub fn new() -> Strip {
-        Strip { pinned: false, hover: false, scroll: 0.0, hot: None, requested: None }
+        Strip { pinned: false, hover: false, scroll: 0.0, hot: None, requested: None, sb_drag: None, scrolled_at: None }
     }
 }
 
 fn inside(r: &[f32; 4], x: f32, y: f32) -> bool {
     x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
+}
+
+/// The strip's scroll bar: (track, thumb) in client pixels, or None when every row fits.
+/// `header_h` is the bottom of the strip's header, `bar` the strip's rectangle, `content_h` the whole list's height
+/// measured from the top of the window, `scroll` how far it is scrolled and `d` the UI scale. Drawing and the mouse
+/// both take their geometry from here, so the thumb is always where it is seen.
+pub fn scrollbar(header_h: f32, bar: [f32; 4], content_h: f32, scroll: f32, d: f32) -> Option<([f32; 4], [f32; 4])> {
+    let track = [bar[2] - SB_W * d, header_h, bar[2], bar[3]];
+    let h = track[3] - track[1];
+    let content = content_h - header_h;
+    if h <= 0.0 || content <= h + 0.5 {
+        return None;
+    }
+    let max = content - h;
+    let thumb_h = (h * h / content).clamp(SB_MIN * d, h);
+    let y = track[1] + (scroll / max).clamp(0.0, 1.0) * (h - thumb_h);
+    Some((track, [track[2] - SB_THUMB * d, y, track[2], y + thumb_h]))
+}
+
+/// The scroll that puts the top of the thumb at `thumb_top` (dragging it): the inverse of `scrollbar`.
+pub fn scroll_at(header_h: f32, bar: [f32; 4], content_h: f32, thumb_top: f32, d: f32) -> f32 {
+    let Some((track, thumb)) = scrollbar(header_h, bar, content_h, 0.0, d) else { return 0.0 };
+    let range = (track[3] - track[1]) - (thumb[3] - thumb[1]);
+    let max = (content_h - bar[3]).max(0.0);
+    if range <= 0.0 || max <= 0.0 {
+        return 0.0;
+    }
+    ((thumb_top - track[1]) / range).clamp(0.0, 1.0) * max
 }
 
 /// Where everything is, in client pixels.
@@ -94,12 +134,21 @@ impl App {
     }
 
     pub fn strip_visible(&self) -> bool {
-        self.mode == Mode::Viewer && !self.editor.open && !self.layers_visible() && !self.folder.files.is_empty() && (self.strip.pinned || self.strip.hover)
+        self.mode == Mode::Viewer && !self.layers_visible() && !self.folder.files.is_empty() && (self.strip.pinned || self.strip.hover)
+    }
+
+    /// The whole list's height, header and last gap included (measured from the top of the window).
+    fn strip_content_h(&self, lay: &StripLayout) -> f32 {
+        lay.list_top + self.folder.files.len() as f32 * lay.pitch + GAP * self.gallery.dpi
     }
 
     fn strip_max_scroll(&self, lay: &StripLayout) -> f32 {
-        let total = lay.list_top + self.folder.files.len() as f32 * lay.pitch + GAP * self.gallery.dpi;
-        (total - lay.bar[3]).max(0.0)
+        (self.strip_content_h(lay) - lay.bar[3]).max(0.0)
+    }
+
+    /// The strip's scroll bar: (track, thumb), or None when every row fits.
+    fn strip_scrollbar(&self, lay: &StripLayout) -> Option<([f32; 4], [f32; 4])> {
+        scrollbar(lay.header_h, lay.bar, self.strip_content_h(lay), self.strip.scroll, self.gallery.dpi)
     }
 
     /// The rows on screen: (first, one past the last).
@@ -143,10 +192,15 @@ impl App {
 
     /// After anything that moves the current picture or changes the order: keep it in view and the thumbnails coming.
     pub fn strip_follow(&mut self) {
-        if !self.strip_visible() {
+        // Not while a scroll bar is being dragged: the user put the list where they want it.
+        if !self.strip_visible() || self.strip.sb_drag.is_some() {
             return;
         }
-        self.strip_show(self.folder.index);
+        // A list the user scrolled by hand stays where they put it until the current picture changes.
+        if self.strip.scrolled_at != Some(self.folder.index) {
+            self.strip.scrolled_at = None;
+            self.strip_show(self.folder.index);
+        }
         self.strip_request_thumbs();
     }
 
@@ -180,7 +234,7 @@ impl App {
     /// The pointer moved: open the strip at the right edge, close it when the pointer leaves, track what is under it.
     pub fn strip_hover(&mut self, x: i32, y: i32, left_down: bool) {
         let before = (self.strip.hover, self.strip.hot, self.strip.pinned);
-        let usable = self.mode == Mode::Viewer && !self.editor.open && !self.folder.files.is_empty();
+        let usable = self.mode == Mode::Viewer && !self.folder.files.is_empty();
         if !usable {
             self.strip.hover = false;
             self.strip.hot = None;
@@ -189,13 +243,16 @@ impl App {
             let w = self.renderer.size().0 as f32;
             let left = w - BAR_W * d;
             let fx = x as f32;
-            if self.settings.film_strip && !left_down {
+            if self.strip.sb_drag.is_some() {
+                self.strip.hover = true; // the grabbed scroll bar keeps the strip open, wherever the pointer goes
+            } else if self.settings.film_strip && !left_down {
                 let near_bar = self.strip.hover && fx >= left - 10.0 * d;
                 self.strip.hover = fx >= w - EDGE_PX * d || near_bar;
             } else if !self.settings.film_strip {
                 self.strip.hover = false;
             }
-            self.strip.hot = if self.strip_visible() { self.strip_hit(fx, y as f32) } else { None };
+            // Nothing is highlighted (no name label over the thumbnails) while the scroll bar is dragged.
+            self.strip.hot = if self.strip_visible() && self.strip.sb_drag.is_none() { self.strip_hit(fx, y as f32) } else { None };
         }
         if before != (self.strip.hover, self.strip.hot, self.strip.pinned) {
             if self.strip.hover && !before.0 {
@@ -227,7 +284,25 @@ impl App {
         if !self.strip_blocks(x, y) {
             return false;
         }
-        match self.strip_hit(x as f32, y as f32) {
+        let lay = self.strip_layout();
+        let (fx, fy) = (x as f32, y as f32);
+        // The scroll bar: a press on the thumb grabs it where it was pressed, a press on the track jumps there
+        // (like the gallery) and keeps dragging from the middle of the thumb.
+        if let Some((track, thumb)) = self.strip_scrollbar(&lay) {
+            if inside(&track, fx, fy) {
+                let grab = if fy >= thumb[1] && fy < thumb[3] { fy - thumb[1] } else { (thumb[3] - thumb[1]) / 2.0 };
+                self.strip.sb_drag = Some(grab);
+                self.strip.scrolled_at = Some(self.folder.index);
+                let content = self.strip_content_h(&lay);
+                let max = self.strip_max_scroll(&lay);
+                self.strip.scroll = scroll_at(lay.header_h, lay.bar, content, fy - grab, self.gallery.dpi).clamp(0.0, max);
+                self.strip.hot = None;
+                self.strip_request_thumbs();
+                invalidate(self.hwnd);
+                return true;
+            }
+        }
+        match self.strip_hit(fx, fy) {
             Some(Hit::Item(i)) => {
                 self.navigate(i as isize);
                 self.strip_follow();
@@ -237,6 +312,21 @@ impl App {
             Some(Hit::Shuffle) => self.toggle_shuffle(),
             None => {}
         }
+        invalidate(self.hwnd);
+        true
+    }
+
+    /// The left button moved with the scroll bar grabbed: the list follows, keeping the grab point under the pointer
+    /// (even when the pointer leaves the bar sideways: the window keeps the mouse). True if the bar took the drag.
+    pub fn strip_drag(&mut self, y: i32) -> bool {
+        let Some(grab) = self.strip.sb_drag else { return false };
+        let lay = self.strip_layout();
+        let content = self.strip_content_h(&lay);
+        let max = self.strip_max_scroll(&lay);
+        self.strip.scroll = scroll_at(lay.header_h, lay.bar, content, y as f32 - grab, self.gallery.dpi).clamp(0.0, max);
+        self.strip.scrolled_at = Some(self.folder.index);
+        self.strip.hot = None;
+        self.strip_request_thumbs();
         invalidate(self.hwnd);
         true
     }
@@ -288,14 +378,13 @@ impl App {
                 let _ = self.renderer.draw_thumb(id, [l, t, l + w, t + h]);
             }
         }
-        // A thin scroll indicator.
-        let max = self.strip_max_scroll(&lay);
-        if max > 0.0 {
-            let track = lay.bar[3] - lay.header_h;
-            let total = max + lay.bar[3];
-            let len = (track * lay.bar[3] / total).max(24.0 * d);
-            let top = lay.header_h + (track - len) * (self.strip.scroll / max);
-            let _ = self.renderer.fill_rect([lay.bar[2] - 4.0 * d, top, lay.bar[2] - 1.0 * d, top + len], ui::text(0.35));
+        // The scroll bar, from the same geometry the mouse uses. The thumb grows while hovered or dragged.
+        if let Some((track, thumb)) = self.strip_scrollbar(&lay) {
+            let (mx, my) = (self.last_mouse.0 as f32, self.last_mouse.1 as f32);
+            let hot = self.strip.sb_drag.is_some() || (inside(&track, mx, my) && my >= thumb[1] && my < thumb[3]);
+            let _ = self.renderer.fill_rect(track, ui::text(0.05));
+            let grow = if hot { (SB_THUMB_HOT - SB_THUMB) * d } else { 0.0 };
+            let _ = self.renderer.fill_rect([thumb[0] - grow, thumb[1], thumb[2], thumb[3]], ui::text(if hot { 0.6 } else { 0.35 }));
         }
 
         // The header covers whatever scrolled under it.
@@ -330,5 +419,82 @@ impl App {
                 let _ = self.renderer.draw_overlay(key, x, y, text_c);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: f32 = 66.4;
+
+    fn bar() -> [f32; 4] {
+        [0.0, 0.0, 1000.0, 800.0]
+    }
+
+    #[test]
+    fn nothing_when_all_pictures_fit() {
+        assert!(scrollbar(HEADER, bar(), 800.0, 0.0, 1.0).is_none());
+        assert!(scrollbar(HEADER, bar(), 500.0, 0.0, 1.0).is_none());
+        // A bar with no height has no scroll bar either.
+        assert!(scrollbar(HEADER, [0.0, 0.0, 1000.0, 0.0], 4000.0, 0.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn thumb_at_the_top_and_at_the_bottom() {
+        let content = 4000.0;
+        let (track, thumb) = scrollbar(HEADER, bar(), content, 0.0, 1.0).unwrap();
+        assert_eq!(thumb[1], track[1]);
+        let max = content - bar()[3];
+        let (track2, thumb2) = scrollbar(HEADER, bar(), content, max, 1.0).unwrap();
+        assert!((thumb2[3] - track2[3]).abs() < 0.01, "the thumb ends at the track's end");
+        assert!((thumb2[3] - thumb2[1] - (thumb[3] - thumb[1])).abs() < 0.01, "same length");
+    }
+
+    #[test]
+    fn scroll_to_thumb_and_back_is_the_same_scroll() {
+        let content = 4000.0;
+        for s in [0.0, 1.0, 123.0, 1000.0, 2500.5, 3199.0, 3200.0] {
+            let (_, thumb) = scrollbar(HEADER, bar(), content, s, 1.0).unwrap();
+            let back = scroll_at(HEADER, bar(), content, thumb[1], 1.0);
+            assert!((back - s).abs() < 0.05, "{s} -> {back}");
+        }
+    }
+
+    #[test]
+    fn twenty_thousand_rows_reach_the_first_and_the_last_row_exactly() {
+        let d = 1.25;
+        let pitch = 158.0 * d;
+        let list_top = 72.4 * d;
+        let content = list_top + 20_000.0 * pitch + 6.0 * d;
+        let b = [0.0, 0.0, 1600.0, 1000.0];
+        let header = HEADER * d;
+        let max = content - b[3];
+        // Dragging the thumb to the very end reaches the last row: its bottom is just inside the bar.
+        let (track, thumb) = scrollbar(header, b, content, max, d).unwrap();
+        let end = scroll_at(header, b, content, track[3] - (thumb[3] - thumb[1]), d);
+        assert!((end - max).abs() < 0.5, "{end} vs {max}");
+        // The bottom of row 19 999 sits just inside the bar (two gaps above its bottom edge).
+        let last_bottom = list_top + (20_000.0 - 1.0) * pitch + 152.0 * d - end;
+        assert!(last_bottom <= b[3] && last_bottom >= b[3] - 3.0 * 6.0 * d, "last row ends at {last_bottom}");
+        // And back to the top: the first row starts right below the header.
+        let top = scroll_at(header, b, content, track[1], d);
+        assert_eq!(top, 0.0);
+    }
+
+    #[test]
+    fn the_thumb_never_gets_shorter_than_28_dips() {
+        let (_, thumb) = scrollbar(HEADER, bar(), 200_000.0, 0.0, 1.0).unwrap();
+        assert!((thumb[3] - thumb[1] - 28.0).abs() < 0.01);
+        let (_, thumb2) = scrollbar(HEADER, bar(), 200_000.0, 0.0, 2.0).unwrap();
+        assert!((thumb2[3] - thumb2[1] - 56.0).abs() < 0.01, "in window pixels at 2x");
+    }
+
+    #[test]
+    fn the_track_is_the_twelve_dips_at_the_right_edge() {
+        let (track, thumb) = scrollbar(HEADER, bar(), 4000.0, 0.0, 1.0).unwrap();
+        assert_eq!(track, [988.0, HEADER, 1000.0, 800.0]);
+        assert_eq!(thumb[2], 1000.0, "the thumb ends at the window's last pixel");
+        assert!((thumb[2] - thumb[0] - SB_THUMB).abs() < 0.01);
     }
 }

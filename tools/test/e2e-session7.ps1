@@ -227,27 +227,32 @@ try {
     Close-Viewer
 
     # ============================================================================================
-    Write-Host "`n[5] NuEditor mock-up"
+    Write-Host "`n[5] E hands the picture to NuEditor"
     $d = Sub-Dir 'ed'
     Make-Picture "$d\a.png" 400 300 20
     Use-Settings "$sandbox\ed.ini" "canvas = 204060"
     Check 'viewer opens a.png' (Open-Viewer "$d\a.png")
-    $before = Signature
-    Key 0x45 1200
-    Start-Sleep -Milliseconds 3500
-    $edit = Signature
-    Check 'E opens the editor (the left palette and the right inspector appear)' ($edit -ne $before)
-    Key 0xDD
-    Check 'the editor works on the picture: ] still rotates 45 degrees' (InRange (Green-Box $cx $cy 150)[0] 26 31)
-    Key-Mods 0x5A 1
-    Check 'Ctrl+Z takes the turn back' (InRange (Green-Box $cx $cy 150)[0] 18 22)
-    Key 0x1B 800
-    Start-Sleep -Milliseconds 3500
-    Check 'Esc closes the editor' ((Signature) -eq $before)
+    $editorExe = Join-Path (Split-Path $Exe) 'nueditor.exe'
+    if (-not (Test-Path $editorExe)) { Skip 'NuEditor handover' 'nueditor.exe is not next to the viewer' }
+    else {
+        $before = @(Get-Process nueditor -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        Key 0x45 1200
+        $ed = Wait-Until { Get-Process nueditor -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | Select-Object -First 1 } 12000
+        Check 'E starts NuEditor' ($null -ne $ed)
+        if ($ed) {
+            $t = Wait-Until { $ed.Refresh(); if ($ed.MainWindowTitle) { $ed.MainWindowTitle } } 12000
+            Check 'NuEditor opens the picture that was on screen' ($t -like '*a.png*') "$t"
+            $gone = Wait-Until { $script:viewer.Refresh(); $script:viewer.HasExited } 8000
+            Check 'the viewer hands over and closes' $gone
+            try { $ed.Kill() } catch {}
+        } else { Check 'NuEditor opens the picture that was on screen' $false 'did not run: $ed' }
+    }
+    Stop-Started   # the editor the viewer handed over to must not be taken for a fresh window later
     Close-Viewer
 }
 finally {
     Close-Viewer
+    Stop-Started
     $env:NUVIEWER_SETTINGS = $realSettings
     $env:LOCALAPPDATA = $realLocal
     Remove-Item $sandbox -Recurse -Force -ErrorAction SilentlyContinue

@@ -206,12 +206,18 @@ impl App {
             let (w, h) = ((tw * s).round(), (th * s).round());
             let (l, t) = ((inner[0] + (cw - w) / 2.0).round(), (inner[1] + (ch - h) / 2.0).round());
             c.blit([l as i32, t as i32, (l + w) as i32, (t + h) as i32], img);
-        } else if !has_thumb {
-            // A card with the extension would need its text; the plain card is enough for the first frames.
+        } else if !has_thumb || self.thumb_failed.contains_key(&id) {
+            // A card with the extension would need its text; the plain card is enough for the first frames. One whose
+            // thumbnail failed is outlined in the error colour, like the warning sign the renderer draws on it.
+            let failed = self.thumb_failed.contains_key(&id);
             let (w, h) = (inner[2] - inner[0], inner[3] - inner[1]);
             let (cw, ch) = (w.min(h) * 0.56, w.min(h) * 0.7);
             let (cx, cy) = ((inner[0] + inner[2]) / 2.0, (inner[1] + inner[3]) / 2.0);
-            c.fill([cx - cw / 2.0, cy - ch / 2.0, cx + cw / 2.0, cy + ch / 2.0], 0x3A3D42);
+            let card = [cx - cw / 2.0, cy - ch / 2.0, cx + cw / 2.0, cy + ch / 2.0];
+            c.fill(card, if failed { pal::panel() } else { 0x3A3D42 });
+            if failed {
+                c.outline(card, 1.0, pal::error());
+            }
         }
         if label_h > 0.0 {
             let px = (13.0 * d).round() as i32;

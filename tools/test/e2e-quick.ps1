@@ -21,6 +21,7 @@ Get-Process nuquick -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $
 
 # a temp folder with pictures and one non-picture
 $dir = Join-Path $env:TEMP 'nuquick-e2e'
+Stop-Started
 Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $dir | Out-Null
 $imgs = @(Get-ChildItem $Src -Filter *.jpg | Select-Object -First 3)
@@ -64,7 +65,7 @@ if ($view) {
     Check 'preview window is NOACTIVATE + TOPMOST' ((($ex -band 0x08000000) -ne 0) -and (($ex -band 0x8) -ne 0)) ("0x{0:X}" -f $ex)
     $r = New-Object Qk+R; [void][Qk]::GetWindowRect($view, [ref]$r)
     Check 'preview window has a sane size' ((InRange ($r.Rt - $r.L) 300 4000) -and (InRange ($r.B - $r.T) 200 4000)) ("{0}x{1}" -f ($r.Rt - $r.L), ($r.B - $r.T))
-}
+} else { Check 'preview window is NOACTIVATE + TOPMOST' $false 'did not run: $view' }
 Start-Sleep -Milliseconds 300
 $line = (Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'space_to_shown_ms' } | Select-Object -Last 1)
 Write-Host "  first Space (cold, no prefetch): $line"
@@ -167,6 +168,7 @@ Check 'quit message ends the agent' $exited
 if (-not $exited) { $agent | Stop-Process -Force }
 # close the Explorer windows we opened (only those showing our temp folder)
 foreach ($wnd in @($shell.Windows())) { try { if ($wnd.LocationURL -like '*nuquick-e2e*') { $wnd.Quit() } } catch {} }
+Stop-Started
 Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ("`n{0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
 if ($script:fail -gt 0) { exit 1 }

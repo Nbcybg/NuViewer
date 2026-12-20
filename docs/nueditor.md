@@ -99,7 +99,7 @@ Legend: **done** (engine + UI), **engine** (recipe + engine, no UI yet), **data*
 | | crop + straighten | done: key `R`; drag the frame (corners, edges, inside), `A` cycles ratio (free, as the picture, 1:1, 3:2, 4:3, 5:4, 16:9), Ctrl+drag a line along something that should be level, Enter applies, Esc cancels; Ctrl+Z undoes |
 | | pitch, yaw, zoom | done (E7): a tipped sheet seen by a camera (`raster::perspective`), +-100 = 40 degrees, corners the tilt empties are transparent; crop afterwards |
 | | fisheye / lens distortion | done: one slider +-100, Brown-Conrady k1 radial (`raster::fisheye`), negative straightens a fisheye shot, positive bends; same-size canvas, crop afterwards |
-| Heal | clone, heal, remove, patch, red-eye | done (E5): keys K J M P E or the strip in the Heal group; `nv_editor::retouch` |
+| Heal | clone, heal, remove, patch, red-eye | done (E5): keys L J M P E or the strip in the Heal group (K is the colour picker); `nv_editor::retouch` |
 | | skin smooth | done (E5): skin-tone mask, edge-preserving smoothing |
 | Film | LUT (.cube, 3D and 1D) with strength | done (E4): buttons at the end of the Film group |
 | | noise reduction (luma, colour), grain (amount, size, roughness, colour), film blur | done (E4) |
@@ -200,7 +200,7 @@ down first, then the size; PNG: fewer colours, then the size), background remova
 size, opacity), keep EXIF. A click on a choice cycles it (right click goes back), the wheel works on sliders and choices.
 `nv_editor::export::run` is the one pipeline: background removal -> resize -> watermark -> colour reduction -> encode.
 
-**Heal tools** (keys K clone, J heal, M remove, P patch, E red-eye, `[` `]` brush size, Esc leaves): clone / heal: Ctrl+click the
+**Heal tools** (keys L clone, J heal, M remove, P patch, E red-eye, `[` `]` brush size, Esc leaves; K is the colour picker): clone / heal: Ctrl+click the
 place to copy from, then paint (the distance is fixed by the first stroke, like an "aligned" clone stamp); remove: paint over it;
 patch: draw around the flaw, then drag the outlined area onto a good place and let go; red-eye: click each eye. Each stroke is one
 undo step and is stored in the pair file (0..1 of the original picture, so it stays put when the crop or angle changes). The

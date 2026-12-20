@@ -1,0 +1,11 @@
+EN: NuTasks could not read its task list. Nothing was started and the list was left as it is, so no work is lost.
+TH: NuTasks อ่านรายการงานไม่ได้ จึงยังไม่เริ่มงานใด และไม่ได้เขียนทับรายการเดิม งานจึงไม่หาย
+
+EN: The task list was damaged and could not be read. It was kept under another name and a new list was started.
+TH: รายการงานเสียและอ่านไม่ได้ ระบบได้เก็บไฟล์เดิมไว้ในชื่ออื่นและเริ่มรายการใหม่แล้ว
+
+EN: only part of it was unpacked:
+TH: แตกได้เพียงบางส่วน:
+
+EN: 7-Zip reported an error while unpacking
+TH: 7-Zip รายงานข้อผิดพลาดระหว่างแตกไฟล์

@@ -34,7 +34,7 @@ pub fn look_of(r: &Recipe) -> Recipe {
 
 /// Copy the picture-specific parts of `from` into `r` (turn, flips, crop, perspective, fisheye, strokes).
 fn keep_picture_parts(r: &mut Recipe, from: &Recipe) {
-    for param in [P::Angle, P::Pitch, P::Yaw, P::Zoom, P::Fisheye] {
+    for param in [P::Angle, P::Pitch, P::Yaw, P::Zoom, P::ShiftX, P::ShiftY, P::Fisheye, P::FisheyeCx, P::FisheyeCy] {
         r.set(param, from.get(param));
     }
     r.quarter_turns = from.quarter_turns;
@@ -75,17 +75,34 @@ pub fn list() -> Vec<Preset> {
     v
 }
 
-/// Save the look of `r` at `path` (made into a `.nupreset` file, in the presets folder if only a name was given).
-pub fn save_at(path: &Path, r: &Recipe) -> std::io::Result<PathBuf> {
+/// The path a name chosen in the save dialog is written to: the folder the user picked is kept, the preset extension is
+/// forced (so a name typed without one still makes a `.nupreset`).
+pub fn chosen_path(path: &Path) -> PathBuf {
     let mut path = path.to_path_buf();
     if path.extension().map(|e| !e.eq_ignore_ascii_case(EXTENSION)).unwrap_or(true) {
         path.set_extension(EXTENSION);
     }
+    path
+}
+
+/// Save the look of `r` at `path` (made into a `.nupreset` file; a missing folder is created).
+pub fn save_at(path: &Path, r: &Recipe) -> std::io::Result<PathBuf> {
+    let path = chosen_path(path);
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
     std::fs::write(&path, sidecar::to_text(&look_of(r), &Source::default()))?;
     Ok(path)
+}
+
+/// Save the look at `path` (as chosen in the save dialog): an existing file is only replaced when `replace` says so.
+/// `Ok(None)` when the file exists and was kept.
+pub fn save_chosen(path: &Path, r: &Recipe, replace: impl FnOnce(&Path) -> bool) -> std::io::Result<Option<PathBuf>> {
+    let path = chosen_path(path);
+    if path.exists() && !replace(&path) {
+        return Ok(None);
+    }
+    save_at(&path, r).map(Some)
 }
 
 pub fn save(name: &str, r: &Recipe) -> std::io::Result<PathBuf> {
@@ -115,7 +132,7 @@ mod tests {
         r.set(P::Fisheye, -40.0);
         r.flip_h = true;
         r.crop = Some(Crop { x: 0.1, y: 0.1, w: 0.5, h: 0.5 });
-        r.retouch.push(Retouch { kind: RetouchKind::RedEye, radius: 0.01, source: None, points: vec![(0.5, 0.5)] });
+        r.retouch.push(Retouch { kind: RetouchKind::RedEye, radius: 0.01, feather: 0.5, opacity: 1.0, on: true, source: None, points: vec![(0.5, 0.5)] });
         let look = look_of(&r);
         assert_eq!(look.get(P::Exposure), 0.7);
         assert!(look.invert && !look.curves.is_identity());
@@ -151,6 +168,37 @@ mod tests {
         assert_eq!(load(&p).unwrap().get(P::Temp), 30.0);
         assert_eq!(clean_name("..."), "preset");
         assert!(load(&d.join("nope.nupreset")).is_err());
+        // A preset saved where the save dialog pointed (outside the presets folder) stays there, is not copied in, and loads.
+        let outside = d.join("elsewhere").join("Elsewhere.nupreset");
+        assert_eq!(save_at(&outside, &r).unwrap(), outside);
+        assert!(outside.is_file() && load(&outside).unwrap().get(P::Temp) == 30.0);
+        assert!(list().iter().all(|q| q.path != outside), "list() is the presets folder only");
+        // A name without an extension gets one; an existing file is replaced by save_at (the caller asks first).
+        let noext = d.join("elsewhere").join("No ext");
+        assert_eq!(save_at(&noext, &Recipe::default()).unwrap(), d.join("elsewhere").join("No ext.nupreset"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_preset_saved_at_a_chosen_path_asks_before_replacing() {
+        let d = std::env::temp_dir().join(format!("nv-presets-chosen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join("somewhere").join("Look.nupreset");
+        let mut r = Recipe::default();
+        r.set(P::Exposure, 0.5);
+        assert_eq!(save_chosen(&path, &r, |_| true).unwrap(), Some(path.clone()));
+        assert!(path.is_file());
+        // Saying no leaves the file as it was (the path is offered to the question).
+        let mut r2 = Recipe::default();
+        r2.set(P::Exposure, -1.0);
+        let asked = std::cell::Cell::new(None);
+        let kept = save_chosen(&path, &r2, |p| { asked.set(Some(p.to_path_buf())); false }).unwrap();
+        assert_eq!(kept, None);
+        assert_eq!(asked.take(), Some(path.clone()));
+        assert_eq!(load(&path).unwrap().get(P::Exposure), 0.5);
+        // Saying yes replaces it.
+        assert_eq!(save_chosen(&path, &r2, |_| true).unwrap(), Some(path.clone()));
+        assert_eq!(load(&path).unwrap().get(P::Exposure), -1.0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

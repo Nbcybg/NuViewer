@@ -1,4 +1,5 @@
 param([string]$Exe, [string]$Out, [string]$Work)
+. (Join-Path $PSScriptRoot 'job.ps1')   # every program this script starts is closed when it ends
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging; using System.Text;
 public class T4 {
@@ -23,7 +24,7 @@ public class T4 {
 "@ -ReferencedAssemblies System.Drawing
 [void][T4]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Drawing
-New-Item -ItemType Directory -Force -Path $Work | Out-Null
+New-Item -ItemType Directory -Force -Path $Work, $Out | Out-Null
 $env:NUVIEWER_SETTINGS = Join-Path $Work 'settings.ini'
 Set-Content -Path $env:NUVIEWER_SETTINGS -Value "fit_enlarge = 0`nsidebar = 0`nconfirm_delete = 0`nplay_loop = 1" -Encoding ASCII
 $env:NUVIEWER_TEST = '1'
@@ -41,7 +42,7 @@ Set-Content -Path (Join-Path $Work 'rig.json') -Value $json -Encoding ASCII
 $p = Start-Process $Exe -ArgumentList "`"$(Join-Path $Work 'rig.json')`"", '--windowed', '--new-window' -PassThru
 Start-Sleep -Milliseconds 3000
 $h = [T4]::Find([uint32]$p.Id)
-if ($h -eq [IntPtr]::Zero) { "NO WINDOW"; exit 1 }
+if ($h -eq [IntPtr]::Zero) { "NO WINDOW"; Stop-Started; exit 1 }
 function Pack($x, $y) { [IntPtr]([int](([int]$y -shl 16) -bor ([int]$x -band 0xFFFF))) }
 function Click($x, $y) { $lp = Pack $x $y; [void][T4]::PostMessage($h, 0x0200, [IntPtr]0, $lp); Start-Sleep -Milliseconds 120; [void][T4]::PostMessage($h, 0x0201, [IntPtr]1, $lp); Start-Sleep -Milliseconds 120; [void][T4]::PostMessage($h, 0x0202, [IntPtr]0, $lp); Start-Sleep -Milliseconds 500 }
 function Geo { $t = [T4]::Title($h); if ($t -match 'panel=(\d+),(\d+),(\d+),(\d+) list=(\d+),(\d+),(\d+),(\d+) row_h=([\d.]+) rows=(\d+) shown=(\d+)') { [pscustomobject]@{ p = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]); l = @([int]$Matches[5], [int]$Matches[6], [int]$Matches[7], [int]$Matches[8]); rowh = [double]$Matches[9]; rows = [int]$Matches[10]; shown = [int]$Matches[11]; title = $t } } else { $null } }
@@ -74,4 +75,5 @@ foreach ($vk in 0x28, 0x28, 0x0D) { [void][T4]::PostMessage($h, 0x0100, [IntPtr]
 Start-Sleep -Milliseconds 800
 ScreenShot (Join-Path $Out 'dd-skin-chosen.png')
 Stop-Process -Id $p.Id -Force
+Stop-Started
 'dropdown test done'

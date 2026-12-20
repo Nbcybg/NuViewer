@@ -29,7 +29,7 @@ function Start-Gallery {
     Start-Sleep -Milliseconds 1200
 }
 function GT { $script:gp.Refresh(); $script:gp.MainWindowTitle }
-function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
 # The test line in the title: WATCH[state events=.. own=.. refreshes=.. overflow=..]
 function Watch {
     if ((GT) -match 'WATCH\[(\w+) events=(\d+) own=(\d+) refreshes=(\d+) overflow=(\d+)\]') {
@@ -130,5 +130,7 @@ Inject 0x74 0 1500   # F5
 Check 'F5 still reads the folder' ((Items) -eq ($n0 + 1)) (GT)
 
 Stop-Gallery
+Stop-Started
 Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "pass=$script:pass fail=$script:fail"
+if ($script:fail) { exit 1 }

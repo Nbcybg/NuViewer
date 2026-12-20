@@ -65,6 +65,7 @@ try {
     Check "unlocked: next resets to fit  [$($fit[0]) vs $($unlocked[0])]" (InRange $unlocked[0] ($fit[0] - 4) ($fit[0] + 4))
     Check "unlocked: and the pan is gone  [centre $($unlocked[2]),$($unlocked[3])]" ((InRange $unlocked[2] ($fit[2] - 4) ($fit[2] + 4)) -and (InRange $unlocked[3] ($fit[3] - 4) ($fit[3] + 4)))
 } finally {
+    Stop-Started
     Close-Viewer
 }
 

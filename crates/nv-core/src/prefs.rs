@@ -68,6 +68,69 @@ impl PdfPage {
     }
 }
 
+/// How much memory the viewer may use for pictures kept ready around the one on screen (Settings > Viewer).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MemoryUse {
+    /// Only the next picture in the travel direction is kept ready.
+    Low,
+    /// Two pictures ahead and one back (the default).
+    Balanced,
+    /// Up to eight neighbours and recently shown pictures, as before.
+    Fast,
+    /// Balanced, with the user's own cache size in MB (`gpu_limit_mb`; 0 there = automatic).
+    Custom,
+}
+
+impl Default for MemoryUse {
+    fn default() -> Self {
+        MemoryUse::Balanced
+    }
+}
+
+impl MemoryUse {
+    pub fn id(self) -> &'static str {
+        match self {
+            MemoryUse::Low => "low",
+            MemoryUse::Balanced => "balanced",
+            MemoryUse::Fast => "fast",
+            MemoryUse::Custom => "custom",
+        }
+    }
+    /// Unknown text is Balanced: a line edited by hand must not become a surprise.
+    pub fn from_id(v: &str) -> MemoryUse {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "low" => MemoryUse::Low,
+            "fast" => MemoryUse::Fast,
+            "custom" => MemoryUse::Custom,
+            _ => MemoryUse::Balanced,
+        }
+    }
+}
+
+/// File indices to keep decoded around `cur` in a folder of `n` pictures, most important first, for the
+/// travel direction `dir` (+1 forward, -1 back): the picture on screen, then what the memory choice keeps
+/// ready around it. Out-of-range indices are left out.
+pub fn neighbours(mode: MemoryUse, n: usize, cur: usize, dir: isize) -> Vec<usize> {
+    // Steps from the current picture, in the order they are worth decoding: the next one, the previous
+    // one, then further ahead.
+    let steps: &[isize] = match mode {
+        MemoryUse::Low => &[1],
+        MemoryUse::Balanced | MemoryUse::Custom => &[1, -1, 2],
+        MemoryUse::Fast => &[1, -1, 2, 3, -2, 4, -3, 5],
+    };
+    let mut out = Vec::new();
+    let push = |i: isize, out: &mut Vec<usize>| {
+        if i >= 0 && (i as usize) < n && !out.contains(&(i as usize)) {
+            out.push(i as usize);
+        }
+    };
+    push(cur as isize, &mut out);
+    for s in steps {
+        push(cur as isize + s * dir, &mut out);
+    }
+    out
+}
+
 use crate::videocolour::{SdrAssume, ToneMap};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -144,6 +207,9 @@ pub struct Prefs {
     pub gpu_limit_mb: u32,
     /// Hard ceiling compare may reach in MB (0 = automatic: 80% of the card's memory).
     pub compare_gpu_limit_mb: u32,
+    /// How much memory the viewer may use for pictures kept ready: Low, Balanced (the default), Fast, or
+    /// Custom (Balanced with `gpu_limit_mb` as the cache size).
+    pub memory_use: MemoryUse,
     /// NuGallery watches the folder it shows and reads it again when files change outside it (ReadDirectoryChangesW,
     /// no polling). Off: the list only changes with F5. A folder that can't be watched is turned off quietly.
     pub watch_folder: bool,
@@ -194,6 +260,7 @@ impl Default for Prefs {
             palette_size: 8,
             gpu_limit_mb: 0,
             compare_gpu_limit_mb: 0,
+            memory_use: MemoryUse::Balanced,
             watch_folder: true,
         }
     }
@@ -279,8 +346,16 @@ impl Prefs {
                 }
             }
             "palette_size" => self.palette_size = pct(v, 2, 16, self.palette_size),
-            "gpu_limit_mb" => self.gpu_limit_mb = v.trim().parse::<u32>().map(|n| n.min(1_000_000)).unwrap_or(self.gpu_limit_mb),
+            "gpu_limit_mb" => {
+                self.gpu_limit_mb = v.trim().parse::<u32>().map(|n| n.min(1_000_000)).unwrap_or(self.gpu_limit_mb);
+                // A file from before `memory_use` existed: a cache size in it was the user's own choice, so it
+                // reads as Custom. `serialize` writes this line before `memory_use`, so a saved choice still wins.
+                if self.gpu_limit_mb != 0 && self.memory_use == MemoryUse::Balanced {
+                    self.memory_use = MemoryUse::Custom;
+                }
+            }
             "compare_gpu_limit_mb" => self.compare_gpu_limit_mb = v.trim().parse::<u32>().map(|n| n.min(1_000_000)).unwrap_or(self.compare_gpu_limit_mb),
+            "memory_use" => self.memory_use = MemoryUse::from_id(v),
             "watch_folder" => self.watch_folder = parse_bool(v).unwrap_or(self.watch_folder),
             "frames_every" => self.frames_every = v.trim().parse::<u32>().map(|n| n.clamp(1, 1000)).unwrap_or(self.frames_every),
             "frames_model" => self.frames_model = v.trim().parse::<u32>().map(|n| n.clamp(1, 720)).unwrap_or(self.frames_model),
@@ -292,7 +367,7 @@ impl Prefs {
     pub fn serialize(&self) -> String {
         let b = |v: bool| if v { "true" } else { "false" };
         format!(
-            "dim_pct = {}\ncanvas_mode = {}\ncanvas_image = {}\ncanvas_shade = {}\nplay_loop = {}\nplay_pingpong = {}\nautoplay = {}\nvolume = {}\nmuted = {}\nscrub_preview = {}\nseven_zip = {}\nffmpeg = {}\ncubism_core = {}\narchive_format = {}\narchive_level = {}\npdf_page = {}\npdf_quality = {}\nlanguage = {}\nsnapshot_format = {}\nsnapshot_quality = {}\nsnapshot_dir = {}\nsnapshot_name = {}\nsnapshot_sdr = {}\nsnapshot_tonemap = {}\nsnapshot_peak = {}\nsnapshot_keep_hdr = {}\nimport_after = {}\nimport_dir = {}\nimport_format = {}\nimport_quality = {}\nimport_name = {}\nimport_edit = {}\ntether_dir = {}\nscreenshot_keys = {}\nfont_sample = {}\npick_format = {}\npalette_size = {}\ngpu_limit_mb = {}\ncompare_gpu_limit_mb = {}\nwatch_folder = {}\nframes_every = {}\nframes_model = {}\ncache_dir = {}\n",
+            "dim_pct = {}\ncanvas_mode = {}\ncanvas_image = {}\ncanvas_shade = {}\nplay_loop = {}\nplay_pingpong = {}\nautoplay = {}\nvolume = {}\nmuted = {}\nscrub_preview = {}\nseven_zip = {}\nffmpeg = {}\ncubism_core = {}\narchive_format = {}\narchive_level = {}\npdf_page = {}\npdf_quality = {}\nlanguage = {}\nsnapshot_format = {}\nsnapshot_quality = {}\nsnapshot_dir = {}\nsnapshot_name = {}\nsnapshot_sdr = {}\nsnapshot_tonemap = {}\nsnapshot_peak = {}\nsnapshot_keep_hdr = {}\nimport_after = {}\nimport_dir = {}\nimport_format = {}\nimport_quality = {}\nimport_name = {}\nimport_edit = {}\ntether_dir = {}\nscreenshot_keys = {}\nfont_sample = {}\npick_format = {}\npalette_size = {}\ngpu_limit_mb = {}\ncompare_gpu_limit_mb = {}\nmemory_use = {}\nwatch_folder = {}\nframes_every = {}\nframes_model = {}\ncache_dir = {}\n",
             self.dim_pct,
             self.canvas_mode.id(),
             self.canvas_image,
@@ -332,6 +407,7 @@ impl Prefs {
             self.palette_size,
             self.gpu_limit_mb,
             self.compare_gpu_limit_mb,
+            self.memory_use.id(),
             b(self.watch_folder),
             self.frames_every,
             self.frames_model,
@@ -352,14 +428,74 @@ mod tests {
         assert!(p.apply("canvas_mode", "blur"));
         assert!(p.apply("archive_format", "7Z"));
         assert!(p.apply("import_format", "same")); // "As it was" must round-trip, not reset to png
+        assert!(p.apply("memory_use", "fast"));
         assert!(p.apply("volume", "999")); // refused, key still ours
         assert!(!p.apply("nonsense", "1"));
-        assert_eq!((p.dim_pct, p.canvas_mode, p.archive_format.as_str(), p.volume), (60, CanvasMode::Blur, "7z", 80));
+        assert_eq!((p.dim_pct, p.canvas_mode, p.archive_format.as_str(), p.volume, p.memory_use), (60, CanvasMode::Blur, "7z", 80, MemoryUse::Fast));
         let mut q = Prefs::default();
         for line in p.serialize().lines() {
             let (k, v) = line.split_once('=').unwrap();
             q.apply(k.trim(), v.trim());
         }
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn an_old_file_with_a_cache_size_reads_as_custom() {
+        // A file from before the setting has only the cache size: a size meant the user's own choice.
+        let mut p = Prefs::default();
+        p.apply("gpu_limit_mb", "1234");
+        assert_eq!(p.memory_use, MemoryUse::Custom);
+        // No size: automatic, which is Balanced.
+        let mut p = Prefs::default();
+        p.apply("gpu_limit_mb", "0");
+        assert_eq!(p.memory_use, MemoryUse::Balanced);
+        // A saved choice survives the size line (serialize writes the size first).
+        let mut p = Prefs::default();
+        p.memory_use = MemoryUse::Fast;
+        p.gpu_limit_mb = 1234;
+        let mut q = Prefs::default();
+        for line in p.serialize().lines() {
+            let (k, v) = line.split_once('=').unwrap();
+            q.apply(k.trim(), v.trim());
+        }
+        assert_eq!(q.memory_use, MemoryUse::Fast);
+        assert_eq!(p, q);
+        // Unknown text falls back to Balanced instead of dropping the line.
+        let mut p = Prefs::default();
+        p.apply("memory_use", "turbo");
+        assert_eq!(p.memory_use, MemoryUse::Balanced);
+    }
+
+    fn unique(v: &[usize]) -> bool {
+        v.iter().enumerate().all(|(i, x)| !v[..i].contains(x))
+    }
+
+    #[test]
+    fn neighbours_follow_the_memory_choice() {
+        // Middle of a folder of 10, both directions: the current picture first, then what each mode keeps.
+        assert_eq!(neighbours(MemoryUse::Low, 10, 5, 1), vec![5, 6]);
+        assert_eq!(neighbours(MemoryUse::Low, 10, 5, -1), vec![5, 4]);
+        assert_eq!(neighbours(MemoryUse::Balanced, 10, 5, 1), vec![5, 6, 4, 7]);
+        assert_eq!(neighbours(MemoryUse::Balanced, 10, 5, -1), vec![5, 4, 6, 3]);
+        assert_eq!(neighbours(MemoryUse::Custom, 10, 5, 1), neighbours(MemoryUse::Balanced, 10, 5, 1));
+        // Fast is the old list: next, previous, then further ahead.
+        assert_eq!(neighbours(MemoryUse::Fast, 10, 5, 1), vec![5, 6, 4, 7, 8, 3, 9, 2]);
+        assert_eq!(neighbours(MemoryUse::Fast, 10, 5, -1), vec![5, 4, 6, 3, 2, 7, 1, 8, 0]);
+        // The ends: nothing out of the folder, no duplicates, the current picture always first.
+        assert_eq!(neighbours(MemoryUse::Balanced, 10, 0, 1), vec![0, 1, 2]);
+        assert_eq!(neighbours(MemoryUse::Balanced, 10, 0, -1), vec![0, 1]);
+        assert_eq!(neighbours(MemoryUse::Fast, 10, 9, 1), vec![9, 8, 7, 6]); // only the steps back (-1, -2, -3) are in the folder
+        assert_eq!(neighbours(MemoryUse::Fast, 10, 0, -1), vec![0, 1, 2, 3]);
+        for mode in [MemoryUse::Low, MemoryUse::Balanced, MemoryUse::Fast, MemoryUse::Custom] {
+            for (n, cur) in [(1, 0), (2, 0), (2, 1), (10, 0), (10, 5), (10, 9)] {
+                for dir in [1, -1] {
+                    let v = neighbours(mode, n, cur, dir);
+                    assert_eq!(v.first(), Some(&cur), "{mode:?} {n} {cur} {dir}");
+                    assert!(unique(&v), "{mode:?} {n} {cur} {dir}: {v:?}");
+                    assert!(v.iter().all(|&i| i < n), "{mode:?} {n} {cur} {dir}: {v:?}");
+                }
+            }
+        }
     }
 }

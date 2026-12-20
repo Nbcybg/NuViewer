@@ -3,6 +3,7 @@
 //! the window calls `build`, `click` and `read`.
 
 use super::*;
+use crate::settings_ui::{GAP, PAGE_W, PAGE_X};
 use nv_core::prefs::{CanvasMode, PdfPage, CANVAS_PRESETS};
 use nv_core::videocolour::{SdrAssume, ToneMap};
 use nv_win::ui::{Form, SELECTION_CHANGED, SLIDER_MOVED};
@@ -51,8 +52,6 @@ const T_CACHE_BROWSE: u16 = 1121;
 const T_CACHE_OPEN: u16 = 1122;
 const T_CACHE_STATUS: u16 = 1123;
 const T_CACHE_APPLY: u16 = 1124;
-/// How far the add-on boxes of the tools page sit below the cache box.
-const CACHE_BOX: i32 = 150;
 /// The hex box of the Viewer page holds the canvas colour; the presets and the grey slider write into it.
 const CANVAS_HEX: u16 = 101;
 
@@ -71,77 +70,83 @@ fn grey_of(hex: u32) -> i32 {
 pub fn build(form: &Form, s: &Settings) {
     let m = &s.more;
     form.begin_page(PAGE_SCREEN);
-    form.group(12, 52, 696, 80, "Dim");
-    form.label(28, 80, 330, 20, "The Dim key (Shift+D) darkens the screen by:");
-    form.slider(S_DIM, 360, 76, 250, 28, 5, 95, m.dim_pct as i32);
-    form.label_id(S_DIM_TEXT, 620, 80, 80, 20, &format!("{}%", m.dim_pct));
-    form.group(12, 142, 696, 232, "The canvas around the picture");
-    form.label(28, 170, 90, 20, "Canvas is:");
-    form.combo(S_MODE, 120, 166, 280, 110, &MODES, MODE_VALUES.iter().position(|v| *v == m.canvas_mode).unwrap_or(0));
-    form.label(28, 204, 90, 20, "Colour:");
+    let mut y = 52;
+    form.group(PAGE_X, y, PAGE_W, 64, "Dim");
+    form.label(28, y + 30, 330, 20, "The Dim key (Shift+D) darkens the screen by:");
+    form.slider(S_DIM, 360, y + 26, 250, 28, 5, 95, m.dim_pct as i32);
+    form.label_id(S_DIM_TEXT, 620, y + 30, 80, 20, &format!("{}%", m.dim_pct));
+    y += 64 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 236, "The canvas around the picture");
+    form.label(28, y + 30, 90, 20, "Canvas is:");
+    form.combo(S_MODE, 120, y + 26, 280, 110, &MODES, MODE_VALUES.iter().position(|v| *v == m.canvas_mode).unwrap_or(0));
+    form.label(28, y + 64, 90, 20, "Colour:");
     let names: Vec<&str> = CANVAS_PRESETS.iter().map(|p| p.0).collect();
-    form.combo(S_PRESET, 120, 200, 160, 200, &names, CANVAS_PRESETS.iter().position(|p| p.1 == s.canvas).unwrap_or(0));
-    form.label(292, 204, 70, 20, "or grey:");
-    form.slider(S_GREY, 360, 200, 250, 28, 0, 255, grey_of(s.canvas));
-    form.label(28, 244, 90, 20, "Picture file:");
-    form.edit(S_IMAGE, 120, 240, 480, 24, &m.canvas_image);
-    form.button(S_IMAGE_BROWSE, 608, 239, 90, 26, "Browse…", false);
-    form.label(28, 284, 330, 20, "Darken the blurred / chosen picture by:");
-    form.slider(S_SHADE, 360, 280, 250, 28, 0, 90, m.canvas_shade as i32);
-    form.label_id(S_SHADE_TEXT, 620, 284, 80, 20, &format!("{}%", m.canvas_shade));
-    form.label(28, 322, 660, 44, "The colour is also the hex box on the Viewer tab. A blurred or chosen picture shows only where the picture does not fill the window.");
-    form.group(12, 384, 696, 180, "Video, sound and animation");
-    form.check(S_AUTOPLAY, 28, 408, 660, 22, "A video or a sound starts playing when it comes up", m.autoplay);
-    form.check(S_LOOP, 28, 430, 660, 22, "Loop animations, videos, sounds, sequences and the slideshow  (Shift+L)", m.play_loop);
-    form.check(S_PINGPONG, 28, 452, 660, 22, "Ping-pong: animations and sequences play forward, then backward  (Shift+K)", m.play_pingpong);
-    form.check(S_SCRUB, 28, 474, 660, 22, "Show a picture of the spot under the pointer over the seek bar", m.scrub_preview);
-    form.label(28, 514, 90, 20, "Volume:");
-    form.slider(S_VOLUME, 120, 510, 250, 28, 0, 100, m.volume as i32);
-    form.label_id(S_VOLUME_TEXT, 380, 514, 80, 20, &format!("{}%", m.volume));
+    form.combo(S_PRESET, 120, y + 60, 160, 200, &names, CANVAS_PRESETS.iter().position(|p| p.1 == s.canvas).unwrap_or(0));
+    form.label(292, y + 64, 70, 20, "or grey:");
+    form.slider(S_GREY, 360, y + 60, 250, 28, 0, 255, grey_of(s.canvas));
+    form.label(28, y + 104, 90, 20, "Picture file:");
+    form.edit(S_IMAGE, 120, y + 100, 480, 24, &m.canvas_image);
+    form.button(S_IMAGE_BROWSE, 608, y + 99, 90, 26, "Browse…", false);
+    form.label(28, y + 144, 330, 20, "Darken the blurred / chosen picture by:");
+    form.slider(S_SHADE, 360, y + 140, 250, 28, 0, 90, m.canvas_shade as i32);
+    form.label_id(S_SHADE_TEXT, 620, y + 144, 80, 20, &format!("{}%", m.canvas_shade));
+    form.label(28, y + 182, 660, 44, "The colour is also the hex box on the Viewer tab. A blurred or chosen picture shows only where the picture does not fill the window.");
+    y += 236 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 166, "Video, sound and animation");
+    form.check(S_AUTOPLAY, 28, y + 26, 660, 22, "A video or a sound starts playing when it comes up", m.autoplay);
+    form.check(S_LOOP, 28, y + 48, 660, 22, "Loop animations, videos, sounds, sequences and the slideshow  (Shift+L)", m.play_loop);
+    form.check(S_PINGPONG, 28, y + 70, 660, 22, "Ping-pong: animations and sequences play forward, then backward  (Shift+K)", m.play_pingpong);
+    form.check(S_SCRUB, 28, y + 92, 660, 22, "Show a picture of the spot under the pointer over the seek bar", m.scrub_preview);
+    form.label(28, y + 132, 90, 20, "Volume:");
+    form.slider(S_VOLUME, 120, y + 128, 250, 28, 0, 100, m.volume as i32);
+    form.label_id(S_VOLUME_TEXT, 380, y + 132, 80, 20, &format!("{}%", m.volume));
 
     form.begin_page(PAGE_TOOLS);
-    form.group(12, 52, 696, 140, "Cache folder (thumbnails, unpacked archives, video copies, converted 3D models)");
-    form.label(28, 80, 660, 20, nv_text::t("settings.cache_hint"));
-    form.edit(T_CACHE, 28, 106, 566, 24, &m.cache_dir);
-    form.button(T_CACHE_BROWSE, 602, 105, 94, 26, "Browse…", false);
-    form.label_id(T_CACHE_STATUS, 28, 142, 400, 40, "");
-    form.button(T_CACHE_APPLY, 436, 142, 120, 26, "Check", false);
-    form.button(T_CACHE_OPEN, 564, 142, 132, 26, "Open the folder", false);
-    form.set_origin(196, CACHE_BOX);
-    form.group(12, 52, 696, 190, "Add-on: 7-Zip (archives: zip, 7z, rar, tar ... in NuGallery)");
-    form.label(28, 80, 660, 20, "zip opens without it. 7z, rar, AES-encrypted zip and most other kinds need the 7-Zip add-on (7z.exe).");
-    form.label(28, 100, 660, 20, nv_text::t("settings.seven_zip_hint"));
-    form.edit(T_7Z, 28, 128, 566, 24, &m.seven_zip);
-    form.button(T_7Z_BROWSE, 602, 127, 94, 26, "Browse…", false);
-    form.label_id(T_7Z_STATUS, 28, 164, 330, 20, "");
-    form.button(T_7Z_INSTALL, 366, 160, 160, 26, "Install 7-Zip…", false);
-    form.button(T_7Z_RECHECK, 534, 160, 162, 26, "Check again", false);
-    form.label(28, 202, 130, 20, "New archives are:");
-    form.combo(T_FORMAT, 160, 198, 300, 110, &FORMATS, FORMAT_VALUES.iter().position(|v| *v == m.archive_format).unwrap_or(0));
-    form.label(480, 202, 130, 20, "Level (1 fast … 9 small):");
-    form.edit(T_LEVEL, 640, 198, 40, 24, &m.archive_level.to_string());
-    form.group(12, 252, 696, 130, "PDF made from pictures");
-    form.label(28, 282, 130, 20, "Page size:");
-    form.combo(T_PDF_PAGE, 160, 278, 300, 110, &PDF_PAGES, PDF_VALUES.iter().position(|v| *v == m.pdf_page).unwrap_or(0));
-    form.label(28, 318, 330, 20, "JPEG quality of re-encoded pictures:");
-    form.edit(T_PDF_QUALITY, 360, 314, 40, 24, &m.pdf_quality.to_string());
-    form.label(28, 346, 660, 28, "JPEG files go into the PDF as they are (no quality lost); other pictures are stored compressed without loss when they are small, as JPEG otherwise.");
-    form.group(12, 392, 696, 130, "Add-on: ffmpeg (video Windows can't play: ProRes MOV, MKV, FLV, 10-bit camera files ...)");
-    form.label(28, 420, 660, 20, nv_text::t("settings.ffmpeg_hint"));
-    form.edit(T_FFMPEG, 28, 448, 566, 24, &m.ffmpeg);
-    form.button(T_FFMPEG_BROWSE, 602, 447, 94, 26, "Browse…", false);
-    form.label_id(T_FFMPEG_STATUS, 28, 484, 330, 20, "");
-    form.button(T_FFMPEG_INSTALL, 366, 480, 160, 26, "Install ffmpeg…", false);
-    form.button(T_FFMPEG_RECHECK, 534, 480, 162, 26, "Check again", false);
-    form.group(12, 532, 696, 140, "Add-on: Live2D models (.moc3)");
-    form.label(28, 558, 660, 20, "Why you download it: Live2D's Cubism Core is proprietary, so NuViewer may not ship it;");
-    form.label(28, 576, 660, 20, "you accept its licence when you download it. Without it .moc3 models are not shown.");
-    form.edit(T_CORE, 28, 604, 566, 24, &m.cubism_core);
-    form.button(T_CORE_BROWSE, 602, 603, 94, 26, "Browse…", false);
-    form.label_id(T_CORE_STATUS, 28, 636, 330, 20, "");
-    form.button(T_CORE_DOWNLOAD, 366, 632, 160, 26, "Download page…", false);
-    form.button(T_CORE_FOLDER, 534, 632, 162, 26, "Open the folder for it", false);
-    form.set_origin(196, 0);
+    let mut y = 52;
+    form.group(PAGE_X, y, PAGE_W, 140, "Cache folder (thumbnails, unpacked archives, video copies, converted 3D models)");
+    form.label(28, y + 28, 660, 20, nv_text::t("settings.cache_hint"));
+    form.edit(T_CACHE, 28, y + 54, 566, 24, &m.cache_dir);
+    form.button(T_CACHE_BROWSE, 602, y + 53, 94, 26, "Browse…", false);
+    form.label_id(T_CACHE_STATUS, 28, y + 90, 400, 40, "");
+    form.button(T_CACHE_APPLY, 436, y + 90, 120, 26, "Check", false);
+    form.button(T_CACHE_OPEN, 564, y + 90, 132, 26, "Open the folder", false);
+    y += 140 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 190, "Add-on: 7-Zip (archives: zip, 7z, rar, tar ... in NuGallery)");
+    form.label(28, y + 28, 660, 20, "zip opens without it. 7z, rar, AES-encrypted zip and most other kinds need the 7-Zip add-on (7z.exe).");
+    form.label(28, y + 48, 660, 20, nv_text::t("settings.seven_zip_hint"));
+    form.edit(T_7Z, 28, y + 76, 566, 24, &m.seven_zip);
+    form.button(T_7Z_BROWSE, 602, y + 75, 94, 26, "Browse…", false);
+    form.label_id(T_7Z_STATUS, 28, y + 112, 330, 20, "");
+    form.button(T_7Z_INSTALL, 366, y + 108, 160, 26, "Install 7-Zip…", false);
+    form.button(T_7Z_RECHECK, 534, y + 108, 162, 26, "Check again", false);
+    form.label(28, y + 150, 130, 20, "New archives are:");
+    form.combo(T_FORMAT, 160, y + 146, 300, 110, &FORMATS, FORMAT_VALUES.iter().position(|v| *v == m.archive_format).unwrap_or(0));
+    form.label(480, y + 150, 130, 20, "Level (1 fast … 9 small):");
+    form.edit(T_LEVEL, 640, y + 146, 40, 24, &m.archive_level.to_string());
+    y += 190 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 140, "PDF made from pictures");
+    form.label(28, y + 30, 130, 20, "Page size:");
+    form.combo(T_PDF_PAGE, 160, y + 26, 300, 110, &PDF_PAGES, PDF_VALUES.iter().position(|v| *v == m.pdf_page).unwrap_or(0));
+    form.label(28, y + 66, 330, 20, "JPEG quality of re-encoded pictures:");
+    form.edit(T_PDF_QUALITY, 360, y + 62, 40, 24, &m.pdf_quality.to_string());
+    form.label(28, y + 94, 660, 36, "JPEG files go into the PDF as they are (no quality lost); other pictures are stored compressed without loss when they are small, as JPEG otherwise.");
+    y += 140 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 124, "Add-on: ffmpeg (video Windows can't play: ProRes MOV, MKV, FLV, 10-bit camera files ...)");
+    form.label(28, y + 28, 660, 20, nv_text::t("settings.ffmpeg_hint"));
+    form.edit(T_FFMPEG, 28, y + 56, 566, 24, &m.ffmpeg);
+    form.button(T_FFMPEG_BROWSE, 602, y + 55, 94, 26, "Browse…", false);
+    form.label_id(T_FFMPEG_STATUS, 28, y + 92, 330, 20, "");
+    form.button(T_FFMPEG_INSTALL, 366, y + 88, 160, 26, "Install ffmpeg…", false);
+    form.button(T_FFMPEG_RECHECK, 534, y + 88, 162, 26, "Check again", false);
+    y += 124 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 136, "Add-on: Live2D models (.moc3)");
+    form.label(28, y + 26, 660, 20, "Why you download it: Live2D's Cubism Core is proprietary, so NuViewer may not ship it;");
+    form.label(28, y + 44, 660, 20, "you accept its licence when you download it. Without it .moc3 models are not shown.");
+    form.edit(T_CORE, 28, y + 72, 566, 24, &m.cubism_core);
+    form.button(T_CORE_BROWSE, 602, y + 71, 94, 26, "Browse…", false);
+    form.label_id(T_CORE_STATUS, 28, y + 104, 330, 20, "");
+    form.button(T_CORE_DOWNLOAD, 366, y + 100, 160, 26, "Download page…", false);
+    form.button(T_CORE_FOLDER, 534, y + 100, 162, 26, "Open the folder for it", false);
     cache_status(form);
     status(form, s);
 }
@@ -260,7 +265,8 @@ pub fn click(form: &Form, id: u16, s: &Settings) -> bool {
         T_CACHE_OPEN => match nv_codecs::cachedir::prepare(&form.text(T_CACHE)) {
             Ok(dir) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                // open_folder resolves the package's private folder to the real one Explorer can see.
+                nv_win::shell::open_folder(&dir);
             }
             Err(why) => form.set_text(T_CACHE_STATUS, &why),
         },
@@ -283,7 +289,8 @@ pub fn click(form: &Form, id: u16, s: &Settings) -> bool {
         T_CORE_FOLDER => {
             if let Some(dir) = nv_anim::cubism::user_folder() {
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                // open_folder resolves the package's private folder to the real one Explorer can see.
+                nv_win::shell::open_folder(&dir);
             }
         }
         T_7Z_BROWSE => {
@@ -348,6 +355,11 @@ const N_HDR: u16 = 1207;
 const N_TONEMAP: u16 = 1208;
 const N_PEAK: u16 = 1209;
 const N_FFMPEG_STATE: u16 = 1210;
+/// "You can use: {name} {time}": what a file name box may hold. Without the words it read like a second copy of the box.
+fn placeholders(key: &str) -> String {
+    format!("{} {}", nv_text::tr("You can use:"), nv_text::t(key))
+}
+
 const I_AFTER: u16 = 1301;
 const I_FORMAT: u16 = 1302;
 const I_QUALITY: u16 = 1303;
@@ -404,89 +416,107 @@ pub fn build_more(form: &Form, s: &Settings) {
     let tx = nv_core::i18n::t;
     // -- video snapshot
     form.begin_page(PAGE_SNAP);
-    form.group(12, 52, 696, 150, tx("snapshot.group_file"));
-    form.label(28, 80, 120, 20, tx("snapshot.format"));
-    form.combo(N_FORMAT, 150, 76, 330, 160, &[tx("snapshot.f_png"), tx("snapshot.f_png16"), tx("snapshot.f_jpg"), tx("snapshot.f_webp"), tx("snapshot.f_tiff"), tx("snapshot.f_bmp")], SNAP_FORMATS.iter().position(|f| *f == m.snapshot_format).unwrap_or(0));
-    form.label(496, 80, 130, 20, tx("snapshot.quality"));
-    form.edit(N_QUALITY, 632, 76, 56, 24, &m.snapshot_quality.to_string());
-    form.label(28, 114, 120, 20, tx("snapshot.folder"));
-    form.edit(N_DIR, 150, 110, 430, 24, &m.snapshot_dir);
-    form.button(N_BROWSE, 590, 109, 98, 26, tx("importer.browse"), false);
-    form.label(28, 144, 660, 20, tx("snapshot.folder_hint"));
-    form.label(28, 172, 120, 20, tx("snapshot.names"));
-    form.edit(N_NAME, 150, 168, 330, 24, &m.snapshot_name);
-    form.label(490, 172, 200, 20, nv_text::t("settings.snapshot_legend"));
-    form.group(12, 212, 696, 262, tx("snapshot.group_colour"));
-    form.label(28, 242, 660, 20, tx("snapshot.sdr_label"));
-    form.combo(N_SDR, 28, 264, 660, 120, &[tx("snapshot.sdr_asis"), tx("snapshot.sdr_bt1886"), tx("snapshot.sdr_709a"), tx("snapshot.sdr_22")], SNAP_SDR.iter().position(|v| *v == m.snapshot_sdr).unwrap_or(0));
-    form.label(28, 304, 660, 20, tx("snapshot.hdr_label"));
-    form.combo(N_HDR, 28, 326, 660, 100, &[tx("snapshot.hdr_tone"), tx("snapshot.hdr_keep")], m.snapshot_keep_hdr as usize);
-    form.label(28, 366, 130, 20, tx("snapshot.tonemap"));
-    form.combo(N_TONEMAP, 160, 362, 330, 100, &[tx("snapshot.tm_reinhard"), tx("snapshot.tm_hable")], (m.snapshot_tonemap == ToneMap::Hable) as usize);
-    form.label(28, 400, 260, 20, tx("snapshot.peak"));
-    form.edit(N_PEAK, 290, 396, 70, 24, &m.snapshot_peak.to_string());
-    form.label(370, 400, 320, 20, tx("snapshot.peak_hint"));
-    form.label_id(N_FFMPEG_STATE, 28, 432, 660, 36, "");
-    form.label(12, 484, 696, 60, tx("snapshot.note"));
+    let mut y = 52;
+    form.group(PAGE_X, y, PAGE_W, 174, tx("snapshot.group_file"));
+    form.label(28, y + 30, 120, 20, tx("snapshot.format"));
+    form.combo(N_FORMAT, 150, y + 26, 330, 160, &[tx("snapshot.f_png"), tx("snapshot.f_png16"), tx("snapshot.f_jpg"), tx("snapshot.f_webp"), tx("snapshot.f_tiff"), tx("snapshot.f_bmp")], SNAP_FORMATS.iter().position(|f| *f == m.snapshot_format).unwrap_or(0));
+    form.label(496, y + 30, 130, 20, tx("snapshot.quality"));
+    form.edit(N_QUALITY, 632, y + 26, 56, 24, &m.snapshot_quality.to_string());
+    form.label(28, y + 64, 120, 20, tx("snapshot.folder"));
+    form.edit(N_DIR, 150, y + 60, 430, 24, &m.snapshot_dir);
+    form.button(N_BROWSE, 590, y + 59, 98, 26, tx("importer.browse"), false);
+    form.label(28, y + 94, 660, 20, tx("snapshot.folder_hint"));
+    form.label(28, y + 122, 120, 20, tx("snapshot.names"));
+    form.edit(N_NAME, 150, y + 118, 330, 24, &m.snapshot_name);
+    // What the name may hold, on its own line under the box.
+    form.label(150, y + 146, 330, 18, &placeholders("settings.snapshot_legend"));
+    y += 174 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 268, tx("snapshot.group_colour"));
+    form.label(28, y + 30, 660, 20, tx("snapshot.sdr_label"));
+    form.combo(N_SDR, 28, y + 54, 660, 120, &[tx("snapshot.sdr_asis"), tx("snapshot.sdr_bt1886"), tx("snapshot.sdr_709a"), tx("snapshot.sdr_22")], SNAP_SDR.iter().position(|v| *v == m.snapshot_sdr).unwrap_or(0));
+    form.label(28, y + 94, 660, 20, tx("snapshot.hdr_label"));
+    form.combo(N_HDR, 28, y + 116, 660, 100, &[tx("snapshot.hdr_tone"), tx("snapshot.hdr_keep")], m.snapshot_keep_hdr as usize);
+    form.label(28, y + 156, 130, 20, tx("snapshot.tonemap"));
+    form.combo(N_TONEMAP, 160, y + 152, 330, 100, &[tx("snapshot.tm_reinhard"), tx("snapshot.tm_hable")], (m.snapshot_tonemap == ToneMap::Hable) as usize);
+    form.label(28, y + 190, 260, 20, tx("snapshot.peak"));
+    form.edit(N_PEAK, 290, y + 186, 70, 24, &m.snapshot_peak.to_string());
+    form.label(370, y + 190, 320, 20, tx("snapshot.peak_hint"));
+    form.label_id(N_FFMPEG_STATE, 28, y + 222, 660, 36, "");
+    y += 268 + GAP;
+    form.label(28, y, PAGE_W - 32, 60, tx("snapshot.note"));
 
     // -- import
     form.begin_page(PAGE_IMPORT);
-    form.group(12, 52, 696, 250, tx("importer.group_after"));
-    form.label(28, 80, 150, 20, tx("importer.after"));
-    form.combo(I_AFTER, 180, 76, 400, 120, &[tx("importer.after_save"), tx("importer.after_confirm"), tx("importer.after_clipboard")], AFTER_IDS.iter().position(|a| *a == m.import_after).unwrap_or(1));
-    form.label(28, 114, 150, 20, tx("importer.format"));
+    let mut y = 52;
+    form.group(PAGE_X, y, PAGE_W, 278, tx("importer.group_after"));
+    form.label(28, y + 30, 150, 20, tx("importer.after"));
+    form.combo(I_AFTER, 180, y + 26, 400, 120, &[tx("importer.after_save"), tx("importer.after_confirm"), tx("importer.after_clipboard")], AFTER_IDS.iter().position(|a| *a == m.import_after).unwrap_or(1));
+    form.label(28, y + 64, 150, 20, tx("importer.format"));
     let formats: Vec<&str> = nv_core::importer::FORMATS.iter().map(|f| f.1).collect();
-    form.combo(I_FORMAT, 180, 110, 400, 200, &formats, nv_core::importer::FORMATS.iter().position(|f| f.0 == m.import_format).unwrap_or(0));
-    form.label(28, 148, 150, 20, tx("importer.quality"));
-    form.edit(I_QUALITY, 180, 144, 60, 24, &m.import_quality.to_string());
-    form.label(28, 182, 150, 20, tx("importer.folder"));
-    form.edit(I_DIR, 180, 178, 400, 24, &m.import_dir);
-    form.button(I_BROWSE, 590, 177, 98, 26, tx("importer.browse"), false);
-    form.label(28, 210, 660, 20, tx("import.folder_hint"));
-    form.label(28, 242, 150, 20, tx("importer.names"));
-    form.edit(I_NAME, 180, 238, 400, 24, &m.import_name);
-    form.label(590, 242, 110, 20, nv_text::t("settings.import_legend"));
-    form.check(I_EDIT, 28, 270, 660, 22, tx("importer.open_editor"), m.import_edit);
-    form.group(12, 312, 696, 130, tx("import.group_sources"));
-    form.check(I_KEYS, 28, 340, 660, 22, tx("import.keys"), m.screenshot_keys);
-    form.label(28, 370, 130, 20, tx("import.tether_folder"));
-    form.edit(I_TETHER, 160, 366, 420, 24, &m.tether_dir);
-    form.button(I_TETHER_BROWSE, 590, 365, 98, 26, tx("importer.browse"), false);
-    form.label(28, 400, 660, 34, tx("import.tether_hint"));
+    form.combo(I_FORMAT, 180, y + 60, 400, 200, &formats, nv_core::importer::FORMATS.iter().position(|f| f.0 == m.import_format).unwrap_or(0));
+    form.label(28, y + 98, 150, 20, tx("importer.quality"));
+    form.edit(I_QUALITY, 180, y + 94, 60, 24, &m.import_quality.to_string());
+    form.label(28, y + 132, 150, 20, tx("importer.folder"));
+    form.edit(I_DIR, 180, y + 128, 400, 24, &m.import_dir);
+    form.button(I_BROWSE, 590, y + 127, 98, 26, tx("importer.browse"), false);
+    form.label(28, y + 160, 660, 20, tx("import.folder_hint"));
+    form.label(28, y + 192, 150, 20, tx("importer.names"));
+    // What the name may hold stands under the box, as on the Video snapshot page.
+    form.edit(I_NAME, 180, y + 188, 400, 24, &m.import_name);
+    form.label(180, y + 216, 508, 18, &placeholders("settings.import_legend"));
+    form.check(I_EDIT, 28, y + 246, 660, 22, tx("importer.open_editor"), m.import_edit);
+    y += 278 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 130, tx("import.group_sources"));
+    form.check(I_KEYS, 28, y + 26, 660, 22, tx("import.keys"), m.screenshot_keys);
+    form.label(28, y + 58, 150, 20, tx("import.tether_folder"));
+    form.edit(I_TETHER, 180, y + 54, 400, 24, &m.tether_dir);
+    form.button(I_TETHER_BROWSE, 590, y + 53, 98, 26, tx("importer.browse"), false);
+    form.label(28, y + 88, 660, 34, tx("import.tether_hint"));
 
     // -- language and Explorer
     form.begin_page(PAGE_GENERAL);
-    form.group(12, 52, 696, 124, tx("general.group_language"));
-    form.label(28, 80, 150, 20, tx("general.language"));
+    let mut y = 52;
+    form.group(PAGE_X, y, PAGE_W, 132, tx("general.group_language"));
+    form.label(28, y + 30, 150, 20, tx("general.language"));
     let langs = languages();
     let names: Vec<String> = langs.iter().map(|l| language_label(l)).collect();
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    form.combo(G_LANG, 180, 76, 300, 160, &name_refs, langs.iter().position(|l| l.eq_ignore_ascii_case(&m.language)).unwrap_or(0));
-    form.button(G_LANG_FOLDER, 490, 75, 198, 26, tx("general.lang_folder"), false);
-    form.label(28, 110, 660, 54, tx("general.lang_hint"));
-    form.group(12, 186, 696, 150, tx("general.group_explorer"));
-    form.label(28, 212, 660, 36, tx("general.explorer_hint"));
-    form.button(G_EXPLORER_ADD, 28, 256, 300, 28, tx("general.explorer_add"), false);
-    form.button(G_EXPLORER_REMOVE, 338, 256, 200, 28, tx("general.explorer_remove"), false);
-    form.label_id(G_EXPLORER_STATE, 28, 296, 660, 30, "");
-    form.group(12, 346, 696, 96, tx("general.group_about"));
-    form.label(28, 372, 660, 20, &format!("{}  {}   ·   {}", nv_core::about::PROGRAMS.join(" · "), env!("CARGO_PKG_VERSION"), nv_core::i18n::tf("about.made_by", &[&nv_core::about::STUDIO])));
-    form.button(G_WEBSITE, 28, 400, 220, 28, nv_core::about::WEBSITE.trim_start_matches("https://"), false);
-    form.button(G_SUPPORT, 256, 400, 200, 28, tx("general.support"), false);
-    form.button(G_FEEDBACK, 464, 400, 224, 28, tx("general.feedback"), false);
-    form.group(12, 452, 696, 160, "Fonts and colours");
-    form.label(28, 478, 660, 20, "The sentence a font is shown with in the viewer, the gallery and thumbnails (up to 100 characters):");
-    form.edit(G_FONT_SAMPLE, 28, 504, 660, 24, &m.font_sample);
-    form.label(28, 546, 250, 20, "A picked colour (K) is copied as:");
+    form.combo(G_LANG, 180, y + 26, 300, 160, &name_refs, langs.iter().position(|l| l.eq_ignore_ascii_case(&m.language)).unwrap_or(0));
+    form.button(G_LANG_FOLDER, 490, y + 25, 198, 26, tx("general.lang_folder"), false);
+    form.label(28, y + 60, 660, 54, tx("general.lang_hint"));
+    y += 132 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 156, tx("general.group_explorer"));
+    form.label(28, y + 26, 660, 36, tx("general.explorer_hint"));
+    if nv_win::package::may_write_user_registry(nv_win::package::is_packaged()) {
+        form.button(G_EXPLORER_ADD, 28, y + 70, 300, 28, tx("general.explorer_add"), false);
+        form.button(G_EXPLORER_REMOVE, 338, y + 70, 200, 28, tx("general.explorer_remove"), false);
+    }
+    form.label_id(G_EXPLORER_STATE, 28, y + 110, 660, 30, "");
+    y += 156 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 96, tx("general.group_about"));
+    form.label(28, y + 26, 660, 20, &format!("{}  {}   ·   {}", nv_core::about::PROGRAMS.join(" · "), env!("CARGO_PKG_VERSION"), nv_core::i18n::tf("about.made_by", &[&nv_core::about::STUDIO])));
+    form.button(G_WEBSITE, 28, y + 54, 220, 28, nv_core::about::WEBSITE.trim_start_matches("https://"), false);
+    form.button(G_SUPPORT, 256, y + 54, 200, 28, tx("general.support"), false);
+    form.button(G_FEEDBACK, 464, y + 54, 224, 28, tx("general.feedback"), false);
+    y += 96 + GAP;
+    form.group(PAGE_X, y, PAGE_W, 160, "Fonts and colours");
+    form.label(28, y + 26, 660, 20, "The sentence a font is shown with in the viewer, the gallery and thumbnails (up to 100 characters):");
+    form.edit(G_FONT_SAMPLE, 28, y + 52, 660, 24, &m.font_sample);
+    form.label(28, y + 94, 250, 20, "A picked colour (K) is copied as:");
     let fmt_names: Vec<&str> = nv_core::colours::FORMATS.iter().map(|f| f.2).collect();
-    form.combo(G_PICK_FORMAT, 280, 542, 220, 140, &fmt_names, nv_core::colours::FORMATS.iter().position(|f| f.1 == m.pick_format).unwrap_or(0));
-    form.label(28, 580, 250, 20, "Colours in a palette (Ctrl+K), 2 to 16:");
-    form.edit(G_PALETTE_SIZE, 280, 576, 50, 24, &m.palette_size.to_string());
+    form.combo(G_PICK_FORMAT, 280, y + 90, 220, 140, &fmt_names, nv_core::colours::FORMATS.iter().position(|f| f.1 == m.pick_format).unwrap_or(0));
+    form.label(28, y + 128, 250, 20, "Colours in a palette (Ctrl+K), 2 to 16:");
+    form.edit(G_PALETTE_SIZE, 280, y + 124, 50, 24, &m.palette_size.to_string());
     explorer_state(form);
     ffmpeg_state(form, s);
 }
 
 fn explorer_state(form: &Form) {
+    if nv_win::package::file_types(nv_win::package::is_packaged()) == nv_win::package::FileTypes::StoreManaged {
+        // The Store version's menu entries come from its manifest; HKCU writes would never be seen.
+        form.set_text(G_EXPLORER_STATE, nv_core::i18n::t("store.explorer_menu"));
+        return;
+    }
     let on = nv_win::explorer_menu::installed(&nv_win::registry::Layout::real());
     form.set_text(G_EXPLORER_STATE, nv_core::i18n::t(if on { "general.explorer_on" } else { "general.explorer_off" }));
 }
@@ -495,7 +525,8 @@ fn ffmpeg_state(form: &Form, s: &Settings) {
     nv_core::ffmpeg::configure(&s.more.ffmpeg);
     let found = nv_core::ffmpeg::find();
     let text = match (&found, found.as_ref().and_then(|_| nv_core::ffmpeg::ffprobe())) {
-        (Some(p), Some(_)) => nv_core::i18n::tf("snapshot.ffmpeg_ok", &[&p.display()]),
+        // A long path is cut in the middle (the file name at its end stays readable), as on the Archives page.
+        (Some(p), Some(_)) => nv_core::i18n::tf("snapshot.ffmpeg_ok", &[&elide(&p.display().to_string(), 76)]),
         (Some(_), None) => nv_core::i18n::t("snapshot.ffprobe_missing").to_string(),
         _ => nv_core::i18n::t("snapshot.ffmpeg_missing").to_string(),
     };

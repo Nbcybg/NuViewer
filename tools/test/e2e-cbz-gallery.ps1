@@ -57,21 +57,26 @@ try {
     function GT { $gp.Refresh(); $gp.MainWindowTitle }
     function Inject([int]$vk, [int]$mods = 0, [int]$wait = 400) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
     function Typed([string]$s) { foreach ($c in $s.ToCharArray()) { [void][In]::PostMessage($script:win, 0x0102, [IntPtr][int]$c, [IntPtr]::Zero); Start-Sleep -Milliseconds 35 }; Start-Sleep -Milliseconds 150 }
-    function Select-Named([string]$name) { Inject 0x46 1 250; Inject 0x41 1 100; 1..20 | ForEach-Object { Inject 0x08 0 15 }; Typed $name; Inject 0x0D 250; Inject 0x24 250 }
-    function Items { if ((GT) -match '. (\d+) items') { [int]$Matches[1] } else { -1 } }
+    function Select-Named([string]$name) { Inject 0x46 1 250; Inject 0x41 1 100; 1..20 | ForEach-Object { Inject 0x08 0 15 }; Typed $name; Inject 0x0D 0 250; Inject 0x24 0 250 }
+    function Items { if ((GT) -match '. (\d+) items?') { [int]$Matches[1] } else { -1 } }
 
     Write-Host "`n[1] CBZ opens in NuViewer"
     Select-Named 'book.cbz'
-    Inject 0x20 150
-    $viewer = Wait-Until { Get-Process nuviewer -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t0 -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1 } 12000
+    Inject 0x20 0 150
+    # One NuViewer per session: when one is already running (another test, or the user's own), the gallery hands the
+    # book to it instead of starting a new process, so wait for the window that shows the book rather than a new pid.
+    $viewer = Wait-Until {
+        Get-Process nuviewer -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Where-Object { $_.Refresh(); $_.MainWindowTitle -like '*page 1/2*' } | Select-Object -First 1
+    } 15000
     Check 'NuViewer started' ($null -ne $viewer)
     if ($viewer) {
         $viewer.Refresh(); Start-Sleep -Milliseconds 700; $viewer.Refresh()
         Check 'viewer reports CBZ page 1/2' ($viewer.MainWindowTitle -like '*page 1/2*') $viewer.MainWindowTitle
-    }
+    } else { Check 'viewer reports CBZ page 1/2' $false 'did not run: $viewer' }
     $done = @(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'NuViewer\arc') -Recurse -Filter '.done' -ErrorAction SilentlyContinue)
     Check 'direct CBZ paging did not create an extraction cache' ($done.Count -eq 0) (($done | ForEach-Object FullName) -join ', ')
-    if ($viewer) {
+    if ($viewer -and $viewer.StartTime -ge $t0) {
+        # Only close the viewer this run started: a viewer another test (or the user) already had open is not ours.
         $script:win = $viewer.MainWindowHandle; Key 0x1B 100
         Wait-Until { $viewer.Refresh(); $viewer.HasExited } 5000 | Out-Null
     }
@@ -79,17 +84,19 @@ try {
     Write-Host "`n[2] Plain ZIP still opens as a folder"
     $script:win = $gw
     Select-Named 'plain.zip'
-    Inject 0x20 1800
+    Inject 0x20 0 1800
     Check 'gallery shows the ZIP as a folder with two pages' ((GT) -like '*plain.zip*' -and (Items) -eq 2) (GT)
 
     Write-Host "`n[3] A damaged CBZ falls back after the probe job"
-    Inject 0x08 700
+    Inject 0x08 0 700
     Select-Named 'broken.cbz'
-    Inject 0x20 2200
+    Inject 0x20 0 2200
     Check 'damaged CBZ opens through the archive-folder fallback' ((GT) -like '*broken.cbz*' -and (Items) -eq 2) (GT)
 }
 finally {
-    Get-Process nuviewer,nugallery -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Stop-Started
+    $progPrefix = [IO.Path]::GetFullPath($Dir).TrimEnd('\') + '\'
+    Get-Process nuviewer,nugallery -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $t0 -and $_.Path -and $_.Path.StartsWith($progPrefix, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
     $env:NUGALLERY_STATE = $oldState; $env:NUVIEWER_SETTINGS = $oldSettings; $env:LOCALAPPDATA = $oldLocal
     Remove-Item -Recurse -Force $root,$st -ErrorAction SilentlyContinue
 }

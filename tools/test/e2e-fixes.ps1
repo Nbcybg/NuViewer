@@ -35,10 +35,14 @@ $env:NUGALLERY_TEST = '1'
 $cols = @([System.Drawing.Color]::FromArgb(200,30,30), [System.Drawing.Color]::FromArgb(30,160,60), [System.Drawing.Color]::FromArgb(40,70,200))
 
 $script:gp = $null
+# Every gallery process this script started, so cleaning up never closes a NuGallery the user opened.
+$script:ours = New-Object System.Collections.ArrayList
+function Start-Ours([string[]]$a) { $p = Start-Process $g -ArgumentList $a -PassThru; [void]$script:ours.Add($p); $p }
+function Stop-Ours { foreach ($p in $script:ours) { if (-not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} } } $script:ours.Clear() }
 function Start-Gallery([string]$arg, [bool]$newWindow = $true) {
     Stop-Gallery
     $a = @("`"$arg`"", '--windowed'); if ($newWindow) { $a += '--new-window' }
-    $script:gp = Start-Process $g -ArgumentList $a -PassThru
+    $script:gp = Start-Ours $a
     $script:win = Wait-Until { $script:gp.Refresh(); if ($script:gp.MainWindowHandle -ne 0 -and $script:gp.MainWindowTitle -like '*NuGallery*') { $script:gp.MainWindowHandle } } 15000
     Start-Sleep -Milliseconds 1200
 }
@@ -46,7 +50,7 @@ function Stop-Gallery { if ($script:gp -and -not $script:gp.HasExited) { $script
 function GT { $script:gp.Refresh(); $script:gp.MainWindowTitle }
 function Inject([int]$vk, [int]$mods = 0, [int]$wait = 400) { [void][In]::PostMessage($script:win, 0x8001, [IntPtr]($vk -bor ($mods -shl 16)), [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
 function Typed([string]$s) { foreach ($c in $s.ToCharArray()) { [void][In]::PostMessage($script:win, 0x0102, [IntPtr][int]$c, [IntPtr]::Zero); Start-Sleep -Milliseconds 30 }; Start-Sleep -Milliseconds 200 }
-function Items { if ((GT) -match '[^\d](\d+) items') { [int]$Matches[1] } else { -1 } }
+function Items { if ((GT) -match '[^\d](\d+) items?') { [int]$Matches[1] } else { -1 } }
 function Dpi { [In]::GetDpiForWindow($script:win) / 96.0 }
 function Client { $r = New-Object Dlg2+RECT; [void][Dlg2]::GetClientRect($script:win, [ref]$r); @($r.R, $r.B) }
 function RClick([int]$x, [int]$y) { [void][In]::PostMessage($script:win, 0x0205, [IntPtr]0, (Pack $x $y)); Start-Sleep -Milliseconds 500 }
@@ -84,11 +88,12 @@ Stop-Gallery
 Start-Gallery $big $false
 Click 100 100
 Check 'one picture selected by a click' ((GT) -match '1 selected:') (GT)
-$second = Start-Process $g -ArgumentList @("`"$(Join-Path $big 'b040.png')`"") -PassThru   # hands over to the running one (what the viewer does when it is closed)
+$second = Start-Ours @("`"$(Join-Path $big 'b040.png')`"")   # hands over to the running one (what the viewer does when it is closed)
 Start-Sleep -Milliseconds 1500
 Check 'the running gallery shows the picture the viewer ended on: exactly 1 selected' ((GT) -like '*1 selected: b040.png*') (GT)
 Stop-Gallery
-Get-Process nugallery -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-Ours
+Stop-Started
 
 # ================================================================== 3. archives
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -131,7 +136,7 @@ if (Test-Path (Join-Path $ar 'broken.zip')) {
     Check 'a zip without a table of contents opens' ((GT) -match 'ARC\[.*broken\.zip\]') (GT)
     Check 'and lists the 21 files 7-Zip finds' ((Items) -eq 21) (GT)
     Inject 0x08 0 1000
-}
+} else { Skip 'a zip without a table of contents' 'no broken zip sample was given (-BrokenZip)' }
 Stop-Gallery
 
 # ================================================================== 4. address bar: select, copy, paste with the mouse and the keys
@@ -149,7 +154,7 @@ Check 'dragging with the mouse selects part of the path' ($clip2.Length -gt 0 -a
 RClick ([int](300 * $d)) ([int](22 * $d))
 $pm = Popup-Wait
 Check 'right click in the bar shows a menu' ($null -ne $pm)
-if ($pm) { $t = (Menu-Texts $pm)[1]; Check 'it has Cut / Copy / Paste / Select all' (($t -join '|') -match 'Cut' -and ($t -join '|') -match 'Paste' -and ($t -join '|') -match 'Select all') ($t -join '|'); Popup-Close }
+if ($pm) { $t = (Menu-Texts $pm)[1]; Check 'it has Cut / Copy / Paste / Select all' (($t -join '|') -match 'Cut' -and ($t -join '|') -match 'Paste' -and ($t -join '|') -match 'Select all') ($t -join '|'); Popup-Close } else { Check 'it has Cut / Copy / Paste / Select all' $false 'did not run: $pm' }
 Inject 0x1B 0 300
 Stop-Gallery
 
@@ -165,12 +170,12 @@ if ($pm) {
     Check 'menu has More (Properties is inside it)' ($joined -match 'More') $joined
     Check 'menu has Settings' ($joined -match 'Settings') $joined
     Check 'menu has View and Sort by' ($joined -match 'View' -and $joined -match 'Sort by') $joined
-    Check 'the first level of the gallery menu is short (at most 28 lines)' ($t.Count -le 32) "$($t.Count)"
+    Check 'the first level of the gallery menu is short (at most 28 lines)' ($t.Count -le 28) "$($t.Count)"
     $ow = [Array]::IndexOf($t, ($t | Where-Object { $_ -match 'Open with' } | Select-Object -First 1))
     if ($ow -ge 0) { $sm = [In]::GetSubMenu($r[0], $ow); $cnt = [In]::GetMenuItemCount($sm); $items = @(); for ($i = 0; $i -lt $cnt; $i++) { $items += [In]::MenuText($sm, $i) }
-        Check 'Open with lists programs and "Choose another app"' ($cnt -ge 1 -and ($items -join '|') -match 'Choose another app') ($items -join '|') }
+        Check 'Open with lists programs and "Choose another app"' ($cnt -ge 1 -and ($items -join '|') -match 'Choose another app') ($items -join '|') } else { Check 'Open with lists programs and "Choose another app"' $false 'did not run: $ow -ge 0' }
     Popup-Close
-}
+} else { Check 'menu has Open with' $false 'did not run: $pm' }
 Hover ([int](100 * $d)) ([int](100 * $d)); Hover ([int](102 * $d)) ([int](101 * $d))
 Start-Sleep -Milliseconds 900
 Check 'resting on a picture shows a hint with its name' ((GT) -match 'TIP\[b00[0-9]\.png') (GT)
@@ -191,17 +196,19 @@ if ($row) {
     Check 'right click on a tree folder shows a menu' ($null -ne $pm)
     if ($pm) { $t = (Menu-Texts $pm)[1]; $j = $t -join '|'
         Check 'tree menu: Open, Cut, Copy, Paste, New folder, Rename, Delete, Properties' (($j -match 'Open') -and ($j -match 'Cut') -and ($j -match 'Paste') -and ($j -match 'New folder') -and ($j -match 'Rename') -and ($j -match 'Delete') -and ($j -match 'Properties')) $j
-        Popup-Close }
+        Popup-Close } else { Check 'tree menu: Open, Cut, Copy, Paste, New folder, Rename, Delete, Properties' $false 'did not run: $pm' }
     # drag the first picture onto that row
     $d = Dpi; $tx = [int]((300 + 70) * $d); $ty = [int](70 * $d)
     Dbg 'after menu closed'; Click $tx $ty; Dbg 'after click on tile'
     Btn-Down $tx $ty; Btn-Move ($tx + 25) ($ty + 25) $true; Btn-Move $row[0] $row[1] $true
-    Check 'while dragging, the folder under the pointer is the target' ((GT).Contains('DRAG[' + $p + ']')) (GT)
+    # The drop target is worked out on a timer: give it a moment to catch up on a busy machine.
+    $dragOk = Wait-Until { (GT).Contains('DRAG[' + $p + ']') } 3000
+    Check 'while dragging, the folder under the pointer is the target' ([bool]$dragOk) (GT)
     Btn-Up $row[0] $row[1]
     Start-Sleep -Milliseconds 1500
     Check 'dropping on the tree row moved the picture there' ((Get-ChildItem $p -File).Count -eq 1 -and (Get-ChildItem $dnd -File).Count -eq 3) ("parent=" + ((Get-ChildItem $p -File).Name -join ',') + " dnd=" + ((Get-ChildItem $dnd -File).Name -join ','))
     Check 'and it is not the old "already in that folder" message' ((GT) -notlike '*already*') (GT)
-}
+} else { Check 'right click on a tree folder shows a menu' $false 'did not run: $row' }
 Stop-Gallery
 # deep folders: the tree scrolls sideways
 $deep = $base; 1..9 | ForEach-Object { $deep = Join-Path $deep ('a_rather_long_folder_name_number_{0}' -f $_) }
@@ -251,7 +258,8 @@ if ($ff -and (Test-Path (Join-Path $vd 'clip.mp4'))) {
 
 Write-Host ""
 Write-Host "passed $($script:pass), failed $($script:fail), skipped $($script:skip)"
-Get-Process nugallery -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-Ours
+Stop-Started
 exit $(if ($script:fail -gt 0) { 1 } else { 0 })
 
 

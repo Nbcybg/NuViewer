@@ -1,8 +1,10 @@
 //! What the gallery remembers between runs (`gallery.ini` next to the viewer's `settings.ini`): the last folder, the
 //! view, the sizes, which panels are pinned. A plain `key = value` file like the viewer's; unknown keys are kept out of the way.
 
+use crate::columns::{Col, Columns};
 use crate::model::Show;
 use crate::groups::GroupBy;
+use crate::search::Scope;
 use nv_core::folder::SortKey;
 use std::path::PathBuf;
 
@@ -38,6 +40,15 @@ impl ViewMode {
     }
 }
 
+/// What a View line does: switch the view, or show / hide the details columns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewCmd {
+    Mode(ViewMode),
+    Column(Col),
+    AllColumns,
+    DefaultColumns,
+}
+
 /// Thumbnail cell widths for the keys 1..5, in logical pixels; the middle one is the default (`~` returns to it).
 pub const CELL_LEVELS: [f32; 5] = [88.0, 128.0, 176.0, 224.0, 264.0];
 pub const CELL_DEFAULT: f32 = 176.0;
@@ -55,6 +66,11 @@ pub struct Persist {
     pub hidden: bool,
     pub sort: SortKey,
     pub sort_desc: bool,
+    /// The column the details view is sorted by, when it is not a plain folder key (its own line, so an older
+    /// program still reads `sort` it knows).
+    pub fact_sort: Option<Col>,
+    /// Which details columns are shown.
+    pub columns: Columns,
     pub pin_top: bool,
     pub pin_left: bool,
     pub pin_right: bool,
@@ -64,11 +80,13 @@ pub struct Persist {
     pub group_desc: bool,
     /// The one-time first-run hint (where the menus and panels are) has been shown on this PC.
     pub seen_hint: bool,
+    /// Where the search box looks (remembered, but a start never begins a search by itself).
+    pub search_scope: Scope,
 }
 
 impl Default for Persist {
     fn default() -> Self {
-        Persist { dir: None, view: ViewMode::Thumbs, cell: CELL_DEFAULT, show: Show::Media, folders: true, hidden: false, sort: SortKey::Name, sort_desc: false, pin_top: false, pin_left: false, pin_right: false, names: true, group: GroupBy::None, group_desc: false, seen_hint: false }
+        Persist { dir: None, view: ViewMode::Thumbs, cell: CELL_DEFAULT, show: Show::Media, folders: true, hidden: false, sort: SortKey::Name, sort_desc: false, fact_sort: None, columns: Columns::default_set(), pin_top: false, pin_left: false, pin_right: false, names: true, group: GroupBy::None, group_desc: false, seen_hint: false, search_scope: Scope::Folder }
     }
 }
 
@@ -82,6 +100,10 @@ fn parse_bool(v: &str) -> Option<bool> {
 
 impl Persist {
     pub fn path() -> PathBuf {
+        // The unit tests build a whole App, and that saves its state: never into the real gallery.ini of this PC.
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("nugallery-test-{}.ini", std::process::id()));
+        }
         if let Some(p) = std::env::var_os("NUGALLERY_STATE") {
             return PathBuf::from(p);
         }
@@ -115,6 +137,8 @@ impl Persist {
                 "hidden" => p.hidden = parse_bool(v).unwrap_or(p.hidden),
                 "sort" => p.sort = SortKey::from_id(v).unwrap_or(p.sort),
                 "sort_desc" => p.sort_desc = parse_bool(v).unwrap_or(p.sort_desc),
+                "fact_sort" => p.fact_sort = Col::from_id(v),
+                "columns" => p.columns = Columns::parse(v),
                 "pin_top" => p.pin_top = parse_bool(v).unwrap_or(p.pin_top),
                 "pin_left" => p.pin_left = parse_bool(v).unwrap_or(p.pin_left),
                 "pin_right" => p.pin_right = parse_bool(v).unwrap_or(p.pin_right),
@@ -122,6 +146,7 @@ impl Persist {
                 "group" => p.group = GroupBy::from_id(v).unwrap_or(p.group),
                 "group_desc" => p.group_desc = parse_bool(v).unwrap_or(p.group_desc),
                 "seen_hint" => p.seen_hint = parse_bool(v).unwrap_or(p.seen_hint),
+                "search_scope" => p.search_scope = Scope::from_id(v).unwrap_or(p.search_scope),
                 _ => {}
             }
         }
@@ -131,7 +156,7 @@ impl Persist {
     pub fn serialize(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         format!(
-            "# NuGallery state (written by the program)\ndir = {}\nview = {}\ncell = {}\nshow = {}\nfolders = {}\nhidden = {}\nsort = {}\nsort_desc = {}\npin_top = {}\npin_left = {}\npin_right = {}\nnames = {}\ngroup = {}\ngroup_desc = {}\nseen_hint = {}\n",
+            "# NuGallery state (written by the program)\ndir = {}\nview = {}\ncell = {}\nshow = {}\nfolders = {}\nhidden = {}\nsort = {}\nsort_desc = {}\nfact_sort = {}\ncolumns = {}\npin_top = {}\npin_left = {}\npin_right = {}\nnames = {}\ngroup = {}\ngroup_desc = {}\nseen_hint = {}\nsearch_scope = {}\n",
             self.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default(),
             self.view.id(),
             self.cell,
@@ -140,6 +165,8 @@ impl Persist {
             b(self.hidden),
             self.sort.id(),
             b(self.sort_desc),
+            self.fact_sort.map(|c| c.id()).unwrap_or_default(),
+            self.columns.names(),
             b(self.pin_top),
             b(self.pin_left),
             b(self.pin_right),
@@ -147,6 +174,7 @@ impl Persist {
             self.group.id(),
             b(self.group_desc),
             b(self.seen_hint),
+            self.search_scope.id(),
         )
     }
 }
@@ -157,8 +185,22 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let p = Persist { dir: Some(PathBuf::from("D:\\รูป\\2025")), view: ViewMode::Details, cell: 128.0, show: Show::Raw, folders: false, hidden: true, sort: SortKey::Size, sort_desc: true, pin_top: true, pin_left: true, pin_right: false, names: false, group: GroupBy::Date, group_desc: true, seen_hint: true };
+        let p = Persist { dir: Some(PathBuf::from("D:\\รูป\\2025")), view: ViewMode::Details, cell: 128.0, show: Show::Raw, folders: false, hidden: true, sort: SortKey::Size, sort_desc: true, fact_sort: Some(Col::Dimensions), columns: Columns::parse("size,fps,tags"), pin_top: true, pin_left: true, pin_right: false, names: false, group: GroupBy::Date, group_desc: true, seen_hint: true, search_scope: Scope::Computer };
         assert_eq!(Persist::parse(&p.serialize()), p);
+    }
+
+    #[test]
+    fn an_older_file_loads_and_the_new_lines_do_not_disturb_it() {
+        // What an older version wrote: no fact_sort, no columns.
+        let old = Persist::parse("dir = C:\\pics\nview = details\nsort = date\nsort_desc = 1\n");
+        assert_eq!((old.view, old.sort, old.sort_desc), (ViewMode::Details, SortKey::Modified, true));
+        assert_eq!(old.fact_sort, None);
+        assert_eq!(old.columns, Columns::default_set());
+        // The new file keeps `sort` a value the older program knows, on its own line.
+        let new = Persist::parse("sort = name\nsort_desc = 0\nfact_sort = dimensions\ncolumns = size,type\n");
+        assert_eq!(SortKey::from_id("name"), Some(new.sort), "an older program still reads its key");
+        assert_eq!((new.fact_sort, new.columns.ids()), (Some(Col::Dimensions), vec![Col::Name, Col::Size, Col::Type]));
+        assert_eq!(Persist::parse("fact_sort = nonsense\ncolumns = banana").fact_sort, None);
     }
 
     #[test]

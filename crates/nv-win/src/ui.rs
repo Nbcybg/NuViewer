@@ -43,6 +43,16 @@ pub struct Form {
     shrink: std::cell::Cell<i32>,
     /// The client size in dips after fitting it to the screen (see `size`).
     size: (i32, i32),
+    /// Group boxes of the scrolling pane: they are kept at the bottom of the z-order (see `group`).
+    groups: std::cell::RefCell<Vec<HWND>>,
+    /// How many of `groups` were put at the bottom already.
+    groups_settled: std::cell::Cell<usize>,
+    /// Labels drawn in grey instead of black (see `quiet_label`).
+    quiet: std::cell::RefCell<Vec<HWND>>,
+    /// The form's one tooltip, made on first use (see `tooltip`).
+    tip: std::cell::Cell<Option<HWND>>,
+    /// The tooltip texts: the control keeps a pointer to them, so they must outlive it.
+    tip_texts: std::cell::RefCell<Vec<Vec<u16>>>,
 }
 
 /// The part of the form the pages scroll in: a pane that clips them, and a scroll bar for when a page is longer than the pane.
@@ -54,6 +64,8 @@ struct Scroll {
     /// Pixels the current page is scrolled by.
     offset: i32,
     page: u8,
+    /// The page shown before `page`: its controls go back to their top once (it is hidden).
+    previous: u8,
     items: Vec<ScrollItem>,
 }
 
@@ -144,6 +156,134 @@ struct Ctx {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Whether a control of `item` page is on screen while `page` is shown (page 0 is on every page).
+fn page_shown(item: u8, page: u8) -> bool {
+    item == 0 || item == page
+}
+
+/// Where a control of page `item` goes when `shown` is scrolled to `offset` and `leaving` was the page before:
+/// up by the offset on the page shown, back to its top on the page just left (it is hidden), nowhere else.
+fn scroll_target(item: u8, top: i32, shown: u8, leaving: u8, offset: i32) -> Option<i32> {
+    if item == shown {
+        Some(top - offset)
+    } else if item == leaving {
+        Some(top)
+    } else {
+        None
+    }
+}
+
+/// Move windows (no resize, no reorder) in one go, without letting Windows copy the pixels of the place they
+/// land on into them: a moved control would otherwise carry the previous page's picture along.
+fn move_windows(moves: &[(HWND, i32, i32)]) {
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+    unsafe {
+        let mut batch = BeginDeferWindowPos(moves.len() as i32).ok();
+        let mut done = 0;
+        while let Some(h) = batch {
+            if done == moves.len() {
+                let _ = EndDeferWindowPos(h);
+                return;
+            }
+            match DeferWindowPos(h, moves[done].0, None, moves[done].1, moves[done].2, 0, 0, flags) {
+                Ok(next) => {
+                    batch = Some(next);
+                    done += 1;
+                }
+                Err(_) => {
+                    let _ = EndDeferWindowPos(h);
+                    batch = None;
+                }
+            }
+        }
+        // No batch (out of memory): move what is left one by one.
+        for m in &moves[done..] {
+            let _ = SetWindowPos(m.0, None, m.1, m.2, 0, 0, flags);
+        }
+    }
+}
+
+thread_local! {
+    /// How deep the group boxes are inside a WM_PRINT (PrintWindow): they must not erase then.
+    static PRINTING: std::cell::Cell<u32> = std::cell::Cell::new(0);
+}
+
+/// How many dips lower than Windows draws it the caption of a group box goes: the native one is half above
+/// the frame line, so the vowels and tone marks above Thai letters ("ชื่อ", "ขนาดภาพ") are cut off by the
+/// window's top edge. The controls inside keep their place.
+const CAPTION_DROP: i32 = 4;
+
+/// Draw the caption of a group box again, `CAPTION_DROP` lower, and clear the native one (and the frame line
+/// under it) first, so the line is interrupted around the text as it was.
+unsafe fn paint_group_caption(hwnd: HWND, dc: windows::Win32::Graphics::Gdi::HDC) {
+    use windows::Win32::Foundation::{COLORREF, SIZE};
+    use windows::Win32::Graphics::Gdi::{DrawTextW, FillRect, GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, COLOR_BTNFACE, COLOR_BTNTEXT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, HGDIOBJ, HFONT, TRANSPARENT};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let n = GetWindowTextLengthW(hwnd);
+    if n <= 0 {
+        return;
+    }
+    let mut text = vec![0u16; n as usize + 2];
+    let n = GetWindowTextW(hwnd, &mut text) as usize;
+    text.truncate(n);
+    let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as *mut c_void);
+    let old = if font.0.is_null() { HGDIOBJ::default() } else { SelectObject(dc, font.into()) };
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+    let drop = CAPTION_DROP * GetDpiForWindow(hwnd).max(96) as i32 / 96;
+    let mut r = RECT::default();
+    let _ = GetClientRect(hwnd, &mut r);
+    // The native caption starts at 7; clear it and the line it sits on, then draw it lower.
+    let clear = RECT { left: 4, top: 0, right: (10 + size.cx).min(r.right - 4), bottom: (drop + size.cy).min(r.bottom) };
+    FillRect(dc, &clear, GetSysColorBrush(COLOR_BTNFACE));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
+    let mut tr = RECT { left: 7, top: drop, right: r.right - 2, bottom: drop + size.cy + 2 };
+    DrawTextW(dc, &mut text, &mut tr, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX);
+    if !old.0.is_null() {
+        SelectObject(dc, old);
+    }
+}
+
+/// The inside of a group box in the scrolling pane: the button class paints the frame and the title only, and
+/// the pane never erases under a child, so nothing else would clear what the previous page left there.
+unsafe extern "system" fn group_subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::{FillRect, GetDC, GetSysColorBrush, ReleaseDC, COLOR_BTNFACE, HDC};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    match msg {
+        // The caption goes lower than the native one, after the frame is painted (see `paint_group_caption`).
+        WM_PAINT => {
+            let r = DefSubclassProc(hwnd, msg, wp, lp);
+            let dc = GetDC(Some(hwnd));
+            paint_group_caption(hwnd, dc);
+            let _ = ReleaseDC(Some(hwnd), dc);
+            r
+        }
+        // Inside WM_PRINT the DC is a memory DC the parent already filled, and the siblings above this
+        // group may have been printed before it: erasing here would paint over them.
+        WM_PRINT => {
+            PRINTING.with(|n| n.set(n.get() + 1));
+            let r = DefSubclassProc(hwnd, msg, wp, lp);
+            paint_group_caption(hwnd, HDC(wp.0 as *mut c_void));
+            PRINTING.with(|n| n.set(n.get() - 1));
+            r
+        }
+        WM_ERASEBKGND if wp.0 != 0 && PRINTING.with(|n| n.get()) == 0 => {
+            let mut r = RECT::default();
+            if GetClientRect(hwnd, &mut r).is_ok() {
+                FillRect(HDC(wp.0 as *mut c_void), &r, GetSysColorBrush(COLOR_BTNFACE));
+                return LRESULT(1);
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(group_subclass), 1);
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        _ => DefSubclassProc(hwnd, msg, wp, lp),
+    }
 }
 
 /// The work area (the screen minus the taskbar) a form opens in: the owner's monitor, or the main screen.
@@ -261,7 +401,7 @@ impl Form {
                 0,
                 w!("Segoe UI"),
             );
-            Ok(Form { hwnd, owner, owner_disabled: std::cell::Cell::new(false), previous_top: std::cell::Cell::new(0), top_registered: std::cell::Cell::new(false), font, dpi, page: std::cell::Cell::new(0), tracked: std::cell::RefCell::new(Vec::new()), origin: std::cell::Cell::new((0, 0)), side: std::cell::RefCell::new(Vec::new()), side_selected: std::cell::Cell::new(0), scroll: std::cell::RefCell::new(None), shrink: std::cell::Cell::new(shrink), size: (w, h) })
+            Ok(Form { hwnd, owner, owner_disabled: std::cell::Cell::new(false), previous_top: std::cell::Cell::new(0), top_registered: std::cell::Cell::new(false), font, dpi, page: std::cell::Cell::new(0), tracked: std::cell::RefCell::new(Vec::new()), origin: std::cell::Cell::new((0, 0)), side: std::cell::RefCell::new(Vec::new()), side_selected: std::cell::Cell::new(0), scroll: std::cell::RefCell::new(None), shrink: std::cell::Cell::new(shrink), size: (w, h), groups: std::cell::RefCell::new(Vec::new()), groups_settled: std::cell::Cell::new(0), quiet: std::cell::RefCell::new(Vec::new()), tip: std::cell::Cell::new(None), tip_texts: std::cell::RefCell::new(Vec::new()) })
         }
     }
 
@@ -291,6 +431,72 @@ impl Form {
 
     fn px(&self, v: i32) -> i32 {
         v * self.dpi as i32 / 96
+    }
+
+    /// A memory DC with the form's font selected and the device it came from (delete it with `drop_font_dc`).
+    fn font_dc(&self) -> (windows::Win32::Graphics::Gdi::HDC, windows::Win32::Graphics::Gdi::HGDIOBJ) {
+        use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, SelectObject};
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, self.font.into());
+            (dc, old)
+        }
+    }
+
+    fn drop_font_dc(&self, dc: windows::Win32::Graphics::Gdi::HDC, old: windows::Win32::Graphics::Gdi::HGDIOBJ) {
+        use windows::Win32::Graphics::Gdi::{DeleteDC, SelectObject};
+        unsafe {
+            SelectObject(dc, old);
+            let _ = DeleteDC(dc);
+        }
+    }
+
+    /// The width of `text` in dips, in the form's font: what a control needs to show it on one line.
+    pub fn text_width(&self, text: &str) -> i32 {
+        use windows::Win32::Foundation::SIZE;
+        use windows::Win32::Graphics::Gdi::GetTextExtentPoint32W;
+        let t: Vec<u16> = text.encode_utf16().collect();
+        if t.is_empty() {
+            return 0;
+        }
+        let (dc, old) = self.font_dc();
+        let mut size = SIZE::default();
+        unsafe {
+            let _ = GetTextExtentPoint32W(dc, &t, &mut size);
+        }
+        self.drop_font_dc(dc, old);
+        (size.cx * 96 / self.dpi.max(1) as i32).max(0)
+    }
+
+    /// `text` cut with "…" until it fits `width` dips (the whole text when it already fits).
+    pub fn fit_text(&self, text: &str, width: i32) -> String {
+        if self.text_width(text) <= width {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let cut: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+            if self.text_width(&cut) <= width {
+                return cut;
+            }
+        }
+        "…".to_string()
+    }
+
+    /// Tab stops for a list box's rows, from the column positions in dips: a list box counts them in dialog units,
+    /// a quarter of the font's average character width.
+    pub fn tab_stops(&self, columns: &[i32]) -> Vec<i32> {
+        use windows::Win32::Graphics::Gdi::{GetTextMetricsW, TEXTMETRICW};
+        let (dc, old) = self.font_dc();
+        let mut tm = TEXTMETRICW::default();
+        unsafe {
+            let _ = GetTextMetricsW(dc, &mut tm);
+        }
+        self.drop_font_dc(dc, old);
+        // One dialog unit is a quarter of the average character width, in the font's own pixels.
+        let unit = tm.tmAveCharWidth.max(1) as i32;
+        columns.iter().map(|c| self.px(*c) * 4 / unit).collect()
     }
 
     fn child(&self, class: PCWSTR, text: &str, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, id: u16, x: i32, y: i32, w: i32, h: i32) -> HWND {
@@ -374,12 +580,25 @@ impl Form {
 
     /// Show the controls of `page` (and page 0), hide those of the other pages.
     pub fn show_page(&self, page: u8) {
+        // The group boxes must really be under everything else before one of them erases its inside.
+        self.settle_groups();
+        // The old page goes first, so a control of the new one is never drawn over one of the old.
         for (p, h) in self.tracked.borrow().iter() {
-            unsafe {
-                let _ = ShowWindow(*h, if *p == 0 || *p == page { SW_SHOW } else { SW_HIDE });
+            if !page_shown(*p, page) {
+                unsafe {
+                    let _ = ShowWindow(*h, SW_HIDE);
+                }
+            }
+        }
+        for (p, h) in self.tracked.borrow().iter() {
+            if page_shown(*p, page) {
+                unsafe {
+                    let _ = ShowWindow(*h, SW_SHOW);
+                }
             }
         }
         if let Some(sc) = self.scroll.borrow_mut().as_mut() {
+            sc.previous = sc.page;
             sc.page = page;
         }
         self.scroll_to(0);
@@ -404,7 +623,7 @@ impl Form {
             let bar_w = GetSystemMetrics(SM_CXVSCROLL);
             let pane = CreateWindowExW(WS_EX_CONTROLPARENT, w!("NuViewerFormPane"), PCWSTR::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, self.px(x), self.px(y), self.px(w) - bar_w, self.px(h), Some(self.hwnd), None, Some(hinst.into()), None).unwrap_or_default();
             let bar = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SCROLLBAR"), PCWSTR::null(), WS_CHILD | WINDOW_STYLE(1 /* SBS_VERT */), self.px(x) + self.px(w) - bar_w, self.px(y), bar_w, self.px(h), Some(self.hwnd), None, Some(hinst.into()), None).unwrap_or_default();
-            *self.scroll.borrow_mut() = Some(Scroll { area: (x, y, w, h), pane, bar, offset: 0, page: 1, items: Vec::new() });
+            *self.scroll.borrow_mut() = Some(Scroll { area: (x, y, w, h), pane, bar, offset: 0, page: 1, previous: 1, items: Vec::new() });
         }
     }
 
@@ -418,23 +637,25 @@ impl Form {
 
     /// Scroll the current page to `offset` pixels (kept inside what there is to see) and set the scroll bar to match.
     fn scroll_to(&self, offset: i32) {
+        use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE};
         let Some((content, view)) = self.scroll_extent() else { return };
         let max = (content - view).max(0);
         let offset = offset.clamp(0, max);
         let mut guard = self.scroll.borrow_mut();
         let Some(sc) = guard.as_mut() else { return };
         sc.offset = offset;
+        let (shown, leaving) = (sc.page, sc.previous);
+        let moves: Vec<(HWND, i32, i32)> = sc.items.iter().filter_map(|it| scroll_target(it.page, it.y, shown, leaving, offset).map(|y| (it.hwnd, it.x, y))).collect();
+        move_windows(&moves);
         unsafe {
-            for it in sc.items.iter() {
-                // Every page is put back to the top when it is not the one shown, so a page always opens at its beginning.
-                let y = if it.page == sc.page { it.y - offset } else { it.y };
-                let _ = SetWindowPos(it.hwnd, None, it.x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
             let si = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE | SIF_POS, nMin: 0, nMax: content.max(1) - 1, nPage: view as u32, nPos: offset, nTrackPos: 0 };
             windows::Win32::UI::Controls::SetScrollInfo(sc.bar, SB_CTL, &si, true);
             let _ = ShowWindow(sc.bar, if max > 0 { SW_SHOW } else { SW_HIDE });
-            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(sc.pane), None, true);
+            // The pane skips every child when it erases (WS_CLIPCHILDREN), and a group box paints only its frame:
+            // ask the whole tree to paint again, the group boxes will erase their inside themselves.
+            let _ = RedrawWindow(Some(sc.pane), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         }
+        sc.previous = shown;
     }
 
     /// A message from the scroll bar (`code` = the SB_ value) or the wheel (`wheel` in notches, positive = up).
@@ -512,6 +733,22 @@ impl Form {
         self.child(w!("LISTBOX"), "", WS_TABSTOP | WS_VSCROLL | WS_BORDER | WINDOW_STYLE(0x0001 /* LBS_NOTIFY */ | 0x0040 /* LBS_NOINTEGRALHEIGHT */), WINDOW_EX_STYLE(0), id, x, y, w, h);
     }
 
+    /// Single-selection list box whose rows line up in columns: a `\t` in a row jumps to the next stop
+    /// (see `set_tab_stops`), so every row's second part starts at the same x.
+    pub fn list_tabbed(&self, id: u16, x: i32, y: i32, w: i32, h: i32) {
+        self.child(w!("LISTBOX"), "", WS_TABSTOP | WS_VSCROLL | WS_BORDER | WINDOW_STYLE(0x0001 /* LBS_NOTIFY */ | 0x0040 /* LBS_NOINTEGRALHEIGHT */ | 0x0080 /* LBS_USETABSTOPS */), WINDOW_EX_STYLE(0), id, x, y, w, h);
+    }
+
+    /// The tab stops of a list box made with `list_tabbed`, in dips from its left edge.
+    pub fn set_tab_stops(&self, id: u16, columns: &[i32]) {
+        if let Some(c) = self.item(id) {
+            let stops = self.tab_stops(columns);
+            unsafe {
+                SendMessageW(c, LB_SETTABSTOPS, Some(WPARAM(stops.len())), Some(LPARAM(stops.as_ptr() as isize)));
+            }
+        }
+    }
+
     pub fn list_set(&self, id: u16, items: &[String], selected: Option<usize>) {
         let Some(c) = self.item(id) else { return };
         unsafe {
@@ -540,6 +777,15 @@ impl Form {
         self.child(w!("STATIC"), text, style, WINDOW_EX_STYLE(0), 0, x, y, w, h);
     }
 
+    /// A one-line label in grey, for what only explains: it also sends its clicks to the handler as `id` (a click on
+    /// the extensions of a file-type row toggles that row's box).
+    pub fn quiet_label(&self, id: u16, x: i32, y: i32, w: i32, h: i32, text: &str) {
+        // Centred like the text of a check box next to it, cut with an ellipsis if it still does not fit.
+        let style = WINDOW_STYLE(0x0000_0100 /* SS_NOTIFY */ | 0x0000_0200 /* SS_CENTERIMAGE */ | 0x0000_2000 /* SS_ENDELLIPSIS */);
+        let c = self.child(w!("STATIC"), text, style, WINDOW_EX_STYLE(0), id, x, y, w, h);
+        self.quiet.borrow_mut().push(c);
+    }
+
     /// A paragraph of small print: the box is as tall as the translated text needs at this width (wrapped), so a longer
     /// language pushes the caller's `y` down by the returned height instead of running under the next control.
     pub fn hint(&self, x: i32, y: i32, w: i32, text: &str) -> i32 {
@@ -563,15 +809,42 @@ impl Form {
     }
 
     pub fn group(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
-        let g = self.child(w!("BUTTON"), text, WINDOW_STYLE(BS_GROUPBOX as u32), WINDOW_EX_STYLE(0), 0, x, y, w, h);
+        // Inside the scrolling pane a group box must erase its own inside: the pane has WS_CLIPCHILDREN, so it
+        // never erases under a child, and the button class paints only the frame and the title. WS_CLIPSIBLINGS
+        // keeps that erase off the controls inside the group: they are its siblings, and it sits below them.
+        let in_pane = self.scroll.borrow().is_some() && self.page.get() != 0;
+        let style = BS_GROUPBOX as u32 | if in_pane { WS_CLIPSIBLINGS.0 } else { 0 };
+        let g = self.child(w!("BUTTON"), text, WINDOW_STYLE(style), WINDOW_EX_STYLE(0), 0, x, y, w, h);
         // A group box goes to the bottom of the stack so it can never paint over the controls inside it.
         unsafe {
             let _ = SetWindowPos(g, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            // Every group box gets the caption drawn with room above (see `paint_group_caption`), not only those in the pane.
+            let _ = windows::Win32::UI::Shell::SetWindowSubclass(g, Some(group_subclass), 1, 0);
+        }
+        if in_pane {
+            self.groups.borrow_mut().push(g);
         }
     }
 
+    /// Put the group boxes of the pane at the bottom of the z-order, once, after the pages are built: a group
+    /// made before some controls is otherwise above them, and its background erase would wipe them.
+    fn settle_groups(&self) {
+        let groups = self.groups.borrow();
+        if groups.len() == self.groups_settled.get() {
+            return;
+        }
+        unsafe {
+            for g in groups.iter() {
+                let _ = SetWindowPos(*g, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        self.groups_settled.set(groups.len());
+    }
+
     pub fn check(&self, id: u16, x: i32, y: i32, w: i32, h: i32, text: &str, checked: bool) {
-        let c = self.child(w!("BUTTON"), text, WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32), WINDOW_EX_STYLE(0), id, x, y, w, h);
+        // A box taller than one line wraps its text (a long hint reads in two lines instead of being cut).
+        let wrap = if h > 22 { 0x0000_2000 /* BS_MULTILINE */ } else { 0 };
+        let c = self.child(w!("BUTTON"), text, WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | wrap), WINDOW_EX_STYLE(0), id, x, y, w, h);
         unsafe {
             SendMessageW(c, BM_SETCHECK, Some(WPARAM(checked as usize)), Some(LPARAM(0)));
         }
@@ -648,6 +921,33 @@ impl Form {
         self.child(crate::picview::CLASS, "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0), id, x, y, w, h);
     }
 
+    /// A tooltip over `control` (the form has one, made on first use): `text` appears on hover, wrapped at
+    /// `max_width` dips so a long line stays readable.
+    pub fn tooltip(&self, control: HWND, text: &str, max_width: i32) {
+        use windows::core::PWSTR;
+        use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ACTIVATE, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTTOOLINFOW};
+        unsafe {
+            if self.tip.get().is_none() {
+                let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
+                let _ = InitCommonControlsEx(&icc);
+                let hinst = GetModuleHandleW(None).unwrap_or_default();
+                let h = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, PCWSTR::null(), WS_POPUP | WINDOW_STYLE(1 /* TTS_ALWAYSTIP */ | 2 /* TTS_NOPREFIX */), 0, 0, 0, 0, Some(self.hwnd), None, Some(hinst.into()), None).unwrap_or_default();
+                let _ = SendMessageW(h, TTM_SETMAXTIPWIDTH, Some(WPARAM(0)), Some(LPARAM(self.px(max_width) as isize)));
+                let _ = SendMessageW(h, TTM_ACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+                self.tip.set(Some(h));
+            }
+            let tip = self.tip.get().unwrap_or_default();
+            let mut t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let ptr = t.as_mut_ptr();
+            // The tooltip reads the text when it shows, not now: the buffer is kept for as long as the form lives.
+            self.tip_texts.borrow_mut().push(t);
+            // uId is the control itself (TTF_IDISHWND); hwnd is the window that contains it.
+            let parent = GetParent(control).unwrap_or(self.hwnd);
+            let mut ti = TTTOOLINFOW { cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_IDISHWND | TTF_SUBCLASS, hwnd: parent, uId: control.0 as usize, lpszText: PWSTR(ptr), ..Default::default() };
+            let _ = SendMessageW(tip, TTM_ADDTOOLW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut TTTOOLINFOW as isize)));
+        }
+    }
+
     /// The window of the control with this id.
     pub fn control(&self, id: u16) -> Option<HWND> {
         self.item(id)
@@ -704,6 +1004,8 @@ impl Form {
 
     /// Show the form and run its own message loop until `handler` returns true (or the window is destroyed).
     pub fn run(self, handler: &mut Handler<'_>) {
+        // Group boxes must be below everything else before the window is first painted.
+        self.settle_groups();
         unsafe {
             // The pointer outlives this call only inside the window proc, which can't run after the loop below ends.
             let handler_ptr: *mut Handler<'static> = std::mem::transmute(handler as *mut Handler<'_>);
@@ -860,6 +1162,19 @@ unsafe extern "system" fn form_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_CTLCOLORSTATIC => {
+            // A quiet label (see `quiet_label`) is grey, with the form's own background behind it.
+            if let Some(c) = ctx.as_ref() {
+                if (*c.form).quiet.borrow().iter().any(|q| *q == HWND(lp.0 as *mut c_void)) {
+                    use windows::Win32::Graphics::Gdi::{GetSysColor, GetSysColorBrush, SetBkMode, SetTextColor, COLOR_BTNFACE, COLOR_GRAYTEXT, HDC, TRANSPARENT};
+                    let dc = HDC(wp.0 as *mut c_void);
+                    SetTextColor(dc, windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_GRAYTEXT)));
+                    SetBkMode(dc, TRANSPARENT);
+                    return LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_CLOSE => {
             if let Some(c) = ctx.as_mut() {
                 let handler = &mut *c.handler;
@@ -893,5 +1208,27 @@ mod slider_tests {
         assert_eq!(slider_click_target(3, 40, 0, 100), Some(0), "triple click = zero");
         assert_eq!(slider_zero(5, 95), 5, "zero is out of range: the nearest end");
         assert_eq!(slider_zero(-50, 50), 0);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_shown_and_the_left_page_move() {
+        // 3 is shown, 1 was shown before: 1 goes back to its top, 3 follows the scroll, 2 stays put.
+        assert_eq!(scroll_target(3, 100, 3, 1, 40), Some(60));
+        assert_eq!(scroll_target(1, 100, 3, 1, 40), Some(100));
+        assert_eq!(scroll_target(2, 100, 3, 1, 40), None);
+        // A plain scroll (no page change): only the page shown moves.
+        assert_eq!(scroll_target(3, 100, 3, 3, 25), Some(75));
+    }
+
+    #[test]
+    fn page_zero_is_always_shown() {
+        assert!(page_shown(0, 5));
+        assert!(page_shown(5, 5));
+        assert!(!page_shown(4, 5));
     }
 }

@@ -35,11 +35,14 @@ pub struct Media {
     /// Trim marks (ms): reset whenever another file is shown.
     pub mark_in: Option<u64>,
     pub mark_out: Option<u64>,
+    /// A device loss hid the picture for a moment: keep the player until it is shown again (the
+    /// position must survive the recovery).
+    pub keep: bool,
 }
 
 impl Media {
     pub fn new() -> Media {
-        Media { player: None, origin: PathBuf::new(), path: PathBuf::new(), id: 0, opening: None, proxy: None, proxy_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), failed: None, scrub: None, scrub_for: PathBuf::new(), scrub_size: None, scrub_asked: None, vol_drag: false, last: None, mark_in: None, mark_out: None }
+        Media { player: None, origin: PathBuf::new(), path: PathBuf::new(), id: 0, opening: None, proxy: None, proxy_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), failed: None, scrub: None, scrub_for: PathBuf::new(), scrub_size: None, scrub_asked: None, vol_drag: false, last: None, mark_in: None, mark_out: None, keep: false }
     }
 }
 
@@ -66,6 +69,7 @@ impl App {
         let want = if self.media_current() && self.renderer.current() == Some(self.id_at(self.folder.index)) { self.media_source() } else { None };
         match want {
             Some(src) => {
+                self.media.keep = false; // the picture is shown again
                 if self.media.origin == src && (self.media.player.is_some() || self.media.opening.is_some() || self.media.proxy.is_some()) || self.media.failed.as_ref() == Some(&src) {
                     return;
                 }
@@ -75,14 +79,26 @@ impl App {
                 self.media_open(src);
             }
             None => {
-                if self.media.player.is_some() || self.media.opening.is_some() || self.media.proxy.is_some() {
+                if !self.media.keep && (self.media.player.is_some() || self.media.opening.is_some() || self.media.proxy.is_some()) {
                     self.media_close();
                 }
                 if !self.media_current() {
+                    self.media.keep = false;
                     self.media.failed = None;
                 }
             }
         }
+    }
+
+    /// The graphics device was lost: the video picture and the seek-bar preview are made again from what
+    /// the player already has (it keeps running; the next frames arrive as usual).
+    pub fn media_after_loss(&mut self) {
+        if let Some(f) = self.media.last.take() {
+            let _ = self.renderer.upload_video(self.media.id, f.width, f.height, &f.bgra);
+            self.media.last = Some(f);
+        }
+        self.media.scrub_size = None;
+        self.media.scrub_asked = None;
     }
 
     pub fn media_close(&mut self) {

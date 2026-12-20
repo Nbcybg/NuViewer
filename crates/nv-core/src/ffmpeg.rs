@@ -720,12 +720,26 @@ mod still_tests {
             eprintln!("still {tag}: {len} bytes");
             assert!(len > 0, "{tag} produced no file");
             // Decode back: the alpha bands (255 / 128 / 0) must have survived.
-            let mut c = Command::new(&ff);
-            c.args(["-v", "error", "-i"]).arg(&part).args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]).stdout(Stdio::piped());
-            let out = quiet(&mut c).output().unwrap();
+            let decode = |args: &[&str]| {
+                let mut c = Command::new(&ff);
+                c.args(["-v", "error", "-i"]).arg(&part).args(args).stdout(Stdio::piped());
+                quiet(&mut c).output().unwrap()
+            };
+            let kept = |s: &[i32]| s[0] > 250 && (96..=160).contains(&s[1]) && s[2] < 32;
+            if matches!(fmt, StillFormat::Avif { .. }) {
+                // ffmpeg 9 leaves an AVIF's separate alpha track out of `-pix_fmt rgba`: read stream 1
+                // (the gray alpha track) itself. No such stream = the alpha is gone, and the rgba
+                // check below fails then.
+                let gray = decode(&["-map", "0:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+                let samples: Vec<i32> = [5u32, 32, 60].iter().map(|&x| gray.stdout.get((24 * w + x) as usize).copied().unwrap_or(0) as i32).collect();
+                if gray.status.success() && gray.stdout.len() == (w * h) as usize && kept(&samples) {
+                    continue;
+                }
+            }
+            let out = decode(&["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
             assert_eq!(out.stdout.len(), (w * h * 4) as usize, "{tag} decode size");
             let at = |x: u32| out.stdout[((24 * w + x) * 4 + 3) as usize] as i32;
-            assert!(at(5) > 250 && (96..=160).contains(&at(32)) && at(60) < 32, "{tag} alpha lost: {} {} {}", at(5), at(32), at(60));
+            assert!(kept(&[at(5), at(32), at(60)]), "{tag} alpha lost: {} {} {}", at(5), at(32), at(60));
         }
         if has_encoder("libwebp") {
             let part = dir.join("cancelled.part");

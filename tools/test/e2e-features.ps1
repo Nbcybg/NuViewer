@@ -218,7 +218,7 @@ try {
         $sub = [In]::GetSubMenu($hm, $ow)
         Check "the Edit with submenu lists the external program 'Mark it'" (($sub -ne [IntPtr]::Zero) -and ([In]::MenuText($sub, 0) -eq 'Mark it'))
         [void][In]::PostMessage($menu, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
-    }
+    } else { Check 'block under $menu' $false 'the window, menu or file it waits for was missing' }
     Close-Viewer
 
     # ============================================================================================
@@ -262,10 +262,11 @@ try {
         Check 'the keys were saved to the settings file' ($text -match 'key\.next = Ctrl\+Alt\+F8, Space') $text
         Check 'the left-edge controls setting was saved' ($text -match 'sidebar = false')
         Check 'untouched settings stay as they were' ($text -match 'fps = 24')
-    }
+    } else { Check 'four pages: Viewer, File types, External programs, Mouse & keyboard' $false 'did not run: $sw' }
     if ($sp -and -not $sp.HasExited) { $sp.Kill() }
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:NUVIEWER_SETTINGS = $realSettings
     Remove-Item $sandbox -Recurse -Force -ErrorAction SilentlyContinue

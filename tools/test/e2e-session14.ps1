@@ -120,10 +120,14 @@ try {
     Check 'viewer opens a WAV' (Open-Viewer "$d\tone.wav")
     Start-Sleep -Milliseconds 1500
     $dpi = Dpi
-    $barW = [math]::Min([math]::Max($W * 0.78, 520 * $dpi), 1100 * $dpi); $barW = [math]::Min($barW, $W - 24 * $dpi)
-    $x0 = ($W - $barW) / 2; $y0 = $H - 48 * $dpi - 30 * $dpi
-    $seekL = $x0 + 8 * $dpi + 3 * (34 * $dpi + 4 * $dpi) + 6 * $dpi
-    $r = $x0 + $barW - 8 * $dpi - 78 * $dpi - 36 * $dpi - 36 * $dpi - 50 * $dpi - 124 * $dpi - 8 * $dpi
+    # The bar's geometry as controls.rs lays it out, from the real client size: the bar is 96% of it (520..1100 dpi wide),
+    # the seek track starts after prev, play, next and the two trim marks, and ends before the volume track, mute, loop,
+    # speed and the time text.
+    $cs = Client-Size; $cw = $cs[0]; $chh = $cs[1]
+    $barW = [math]::Min([math]::Max($cw * 0.96, 520 * $dpi), 1100 * $dpi); $barW = [math]::Min($barW, $cw - 24 * $dpi)
+    $x0 = ($cw - $barW) / 2; $y0 = $chh - 48 * $dpi - 30 * $dpi
+    $seekL = $x0 + 8 * $dpi + 5 * (34 * $dpi + 4 * $dpi) + 6 * $dpi
+    $r = $x0 + $barW - 8 * $dpi - 78 * $dpi - 38 * $dpi - 38 * $dpi - 50 * $dpi - 132 * $dpi
     $mid = [int]($y0 + 24 * $dpi)
     $bar = Pixel ([int]($x0 + 4)) ([int]($y0 + 4))
     Check 'the bar is up (dark panel)' ($bar.R -lt 60 -and $bar.G -lt 60) "got $($bar.R),$($bar.G),$($bar.B)"
@@ -168,9 +172,11 @@ try {
         Check 'viewer opens a video' (Open-Viewer $Video)
         Start-Sleep -Milliseconds 2500
         $dpi = Dpi
-        $barW = [math]::Min([math]::Max($W * 0.78, 520 * $dpi), 1100 * $dpi); $barW = [math]::Min($barW, $W - 24 * $dpi)
-        $x0 = ($W - $barW) / 2; $y0 = $H - 48 * $dpi - 30 * $dpi
-        $seekL = $x0 + 8 * $dpi + 5 * (34 * $dpi + 4 * $dpi) + 6 * $dpi
+        $cs = Client-Size; $cw = $cs[0]; $chh = $cs[1]
+        $barW = [math]::Min([math]::Max($cw * 0.96, 520 * $dpi), 1100 * $dpi); $barW = [math]::Min($barW, $cw - 24 * $dpi)
+        $x0 = ($cw - $barW) / 2; $y0 = $chh - 48 * $dpi - 30 * $dpi
+        # A video's bar has prev, frame back, play, frame forward, next and the two trim marks before the track.
+        $seekL = $x0 + 8 * $dpi + 7 * (34 * $dpi + 4 * $dpi) + 6 * $dpi
         $mid = [int]($y0 + 24 * $dpi)
         $played = Pixel ([int]($seekL + 3)) $mid
         Check 'the video is playing: the first pixels of the track are filled' ($played.B -gt 180 -and $played.R -lt 110) "got $($played.R),$($played.G),$($played.B)"
@@ -178,6 +184,7 @@ try {
     }
 }
 finally {
+    Stop-Started
     Close-Viewer
     $env:LOCALAPPDATA = $realLocal
     Remove-Item -Recurse -Force $sandbox -ErrorAction SilentlyContinue

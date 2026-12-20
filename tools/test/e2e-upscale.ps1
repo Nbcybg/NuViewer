@@ -8,7 +8,24 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib.ps1')
-Add-Type -Name Win -Namespace Up -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);'
+Add-Type -Name Win -Namespace Up -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EP cb, System.IntPtr l);
+[DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+public delegate bool EP(System.IntPtr h, System.IntPtr l);
+// The visible menu windows of a process (the open popup and its open submenus).
+public static System.Collections.Generic.List<System.IntPtr> Menus(uint pid) {
+    var r = new System.Collections.Generic.List<System.IntPtr>();
+    EnumWindows((h, l) => {
+        uint p; GetWindowThreadProcessId(h, out p);
+        if (p == pid && IsWindowVisible(h)) { var s = new System.Text.StringBuilder(64); GetClassName(h, s, 64); if (s.ToString() == "#32768") r.Add(h); }
+        return true;
+    }, System.IntPtr.Zero);
+    return r;
+}
+'@
 $Bin = (Resolve-Path $Bin).Path
 Write-Host "programs: $Bin"
 
@@ -23,7 +40,8 @@ $env:NUVIEWER_TASKS_DIR = Join-Path $Work 'tasks'
 $env:NUTASKS_TEST = '1'
 $env:NUTASKS_IDLE_SECS = '4'
 $env:NUVIEWER_NO_PREWARM = '1'
-Set-Content $env:NUVIEWER_SETTINGS "start_fullscreen = 0`nfit_enlarge = 0`nupscale_factor = 3`nupscale_algo = nearest" -Encoding ASCII
+# language = en: the menu labels the test looks for are English, whatever the display language of this PC is.
+Set-Content $env:NUVIEWER_SETTINGS "start_fullscreen = 0`nfit_enlarge = 0`nupscale_factor = 3`nupscale_algo = nearest`nlanguage = en" -Encoding ASCII
 
 $started = New-Object System.Collections.ArrayList
 function Run([string]$exe, [string[]]$argv) { $p = Start-Process (Join-Path $Bin $exe) -ArgumentList $argv -PassThru; [void]$started.Add($p); $p }
@@ -40,12 +58,37 @@ function Menu-Lines($menuWindow) {
     $n = [In]::GetMenuItemCount($h)
     for ($i = 0; $i -lt $n; $i++) { [In]::MenuText($h, $i) }
 }
+# Send a key straight to the menu window: its own window procedure handles it at once. A key posted to the
+# owner window is only sometimes picked up by the menu's message loop (measured: 3 of 6 runs).
+function Menu-Key($menuWindow, [int]$vk, [int]$wait = 60) { [void][In]::SendMessage($menuWindow, 0x0100, [IntPtr]$vk, [IntPtr]::Zero); Start-Sleep -Milliseconds $wait }
 # Choose the line that starts with $text in the open menu: the arrow keys go over every line but the separators.
-function Menu-Choose($target, $lines, [string]$text) {
+# With -Sub the line is a submenu: Right opens it (nothing in it is selected yet), then Down + Enter take its first item.
+function Menu-Choose($target, $menuWindow, [string]$text, [switch]$Sub) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $n = [In]::GetMenuItemCount($h)
     $steps = 0
-    foreach ($l in $lines) { if ($l -ne '') { $steps++ }; if ($l -like "$text*") { break } }
-    1..$steps | ForEach-Object { [void][In]::PostMessage($target, 0x0100, [IntPtr]0x28, [IntPtr]::Zero); Start-Sleep -Milliseconds 40 }
-    [void][In]::PostMessage($target, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)
+    for ($i = 0; $i -lt $n; $i++) {
+        $l = [In]::MenuText($h, $i)
+        if ($l -eq '') { continue }
+        $steps++
+        if ($l -like "$text*") { break }
+    }
+    1..$steps | ForEach-Object { Menu-Key $menuWindow 0x28 }
+    if ($Sub) {
+        Menu-Key $menuWindow 0x27 400
+        $subMenu = [Up.Win]::Menus([In]::PidOf($target)) | Where-Object { $_ -ne $menuWindow } | Select-Object -First 1
+        if ($subMenu) { Menu-Key $subMenu 0x28 100; Menu-Key $subMenu 0x0D } else { Menu-Key $menuWindow 0x1B }
+    } else {
+        Menu-Key $menuWindow 0x0D
+    }
+}
+# The lines of the submenu at $pos of an open popup menu (empty if that line has none).
+function Menu-SubLines($menuWindow, [int]$pos) {
+    $h = [In]::SendMessage($menuWindow, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+    $sub = [In]::GetSubMenu($h, $pos)
+    if ($sub -eq [IntPtr]::Zero) { return @() }
+    $n = [In]::GetMenuItemCount($sub)
+    return @(0..($n - 1) | ForEach-Object { [In]::MenuText($sub, $_) })
 }
 function Close-Menu($target) { [void][In]::PostMessage($target, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
 
@@ -62,13 +105,20 @@ try {
     $script:viewer = $g; $script:win = $gw
     Start-Sleep -Milliseconds 1500
     Click 175 180
-    foreach ($x in 407, 639) { [void][In]::PostMessage($gw, 0x0201, [IntPtr]9, (Pack $x 180)); [void][In]::PostMessage($gw, 0x0202, [IntPtr]8, (Pack $x 180)); Start-Sleep -Milliseconds 300 }
+    # The tiles are a grid whose columns move with the window size and the thumbnail size, so fixed points for the
+    # second and third tile go stale (x=639 falls in the empty 4th column at 1264 px and 176 px cells).
+    # Ctrl+A (the gallery's select all) is sent as the test key message, the same one e2e-fixes.ps1 uses.
+    [void][In]::PostMessage($gw, 0x8001, [IntPtr](0x41 -bor (1 -shl 16)), [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
     Check 'three pictures are selected' ((Title) -like '*3 selected*') (Title)
     [void][In]::PostMessage($gw, 0x0205, [IntPtr]::Zero, (Pack 175 180))
     $menu = Menu-Window
     $lines = @(Menu-Lines $menu)
-    Check 'the gallery menu has "Quick upscale (3x Nearest)"' ([bool]($lines -like "Quick upscale (3$([char]0x00D7) Nearest)*")) ($lines -join ' | ')
-    Menu-Choose $gw $lines 'Quick upscale'
+    # "Quick upscale" and "Upscale model" live in the "Upscale" submenu since the gallery menu was grouped.
+    $up = [Array]::IndexOf($lines, ($lines | Where-Object { $_ -like 'Upscale*' } | Select-Object -First 1))
+    $subLines = if ($up -ge 0) { @(Menu-SubLines $menu $up) } else { @() }
+    Check 'the gallery menu has "Quick upscale (3x Nearest)"' ([bool]($subLines -like "Quick upscale (3$([char]0x00D7) Nearest)*")) ("Upscale: " + ($subLines -join ' | '))
+    Menu-Choose $gw $menu 'Upscale' -Sub
     $ax = Join-Path $pics 'a_x3.png'; $bx = Join-Path $pics 'b_x3.png'
     $null = Wait-Until { (Queue-Text) -match "item`tfail" -and (Test-Path $ax) -and (Test-Path $bx) } 30000
     Check 'a_x3.png is three times as large' ((Test-Path $ax) -and (Size-Of $ax) -eq '1200x900')
@@ -98,7 +148,7 @@ try {
         Check 'every picture has a line, the failed one with its reason' ((@($rows -like '*done*').Count -eq 2) -and (@($rows -like 'c.png*FAILED: ?*').Count -eq 1)) ($rows -join ' | ')
         $script:win = $form; $shot = Grab; $shot.Save((Join-Path $Work 'window-finished.png')); $shot.Dispose()
         [void][In]::PostMessage($form, 0x0111, [IntPtr]2, [IntPtr]::Zero)   # Hide
-    }
+    } else { Check 'the window says how it ended' $false 'did not run: $form' }
     $gone = Wait-Until { if (@(Tasks-Processes).Count -eq 0) { $true } } 15000
     Check 'once looked at and idle, NuTasks leaves by itself' ([bool]$gone)
 
@@ -118,6 +168,7 @@ try {
     Check 'no half-written file is left' (@(Get-ChildItem $big | Where-Object { $_.Name -notmatch '^(seed|p\d)(_x3)?\.png$' }).Count -eq 0) ((Get-ChildItem $big).Name -join ' ')
 
     # ---------------------------------------------------------------- 4. Pause, Cancel selected, Resume in the window
+    Stop-Started -Folder $Bin   # the killed NuTasks of part 3 must really be gone, or part 4 would find it instead of a fresh one
     $null = Run 'nuviewer.exe' @('--tasks', '--show')
     $form = Wait-Until { $h = [In]::FindWindow('NuViewerForm', 'NuTasks'); if ($h -ne [IntPtr]::Zero) { $h } } 8000
     Check 'started again, it takes the work up where it was' ([bool]$form)
@@ -156,7 +207,7 @@ try {
         $menu = Menu-Window
         $lines = @(Menu-Lines $menu)
         Check "$app : the right-click menu has Quick upscale" ([bool]($lines -like 'Quick upscale (3*Nearest)*')) ($lines -join ' | ')
-        Menu-Choose $w $lines 'Quick upscale'
+        Menu-Choose $w $menu 'Quick upscale'
         $made = Join-Path $dir 'one_x3.png'
         $null = Wait-Until { if (Test-Path $made) { $true } } 20000
         Check "$app : choosing it makes one_x3.png" ((Test-Path $made) -and (Size-Of $made) -eq '900x600')
@@ -166,6 +217,7 @@ try {
 finally {
     foreach ($p in $started) { if (-not $p.HasExited) { try { $p.Kill() } catch {} } }
     Tasks-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Started -Folder $Bin
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
 }
 Write-Host ""

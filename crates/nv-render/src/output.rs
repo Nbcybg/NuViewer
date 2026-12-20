@@ -102,11 +102,18 @@ impl Renderer {
     fn rebuild_buffers(&mut self, new_format: bool) -> Result<(), String> {
         self.release_targets();
         if new_format {
+            if self.is_lost() {
+                return Err("the graphics device was lost".into());
+            }
+            let Some(swapchain) = self.swapchain.clone() else { return Err("no swap chain".into()) };
             let (format, space) = if self.output.float { (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) } else { (DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) };
             unsafe {
                 self.ctx.Flush();
-                self.swapchain.ResizeBuffers(0, self.size.0, self.size.1, format, DXGI_SWAP_CHAIN_FLAG(0)).map_err(err("ResizeBuffers"))?;
-                let chain: IDXGISwapChain3 = self.swapchain.cast().map_err(err("IDXGISwapChain3"))?;
+                let r = swapchain.ResizeBuffers(0, self.size.0, self.size.1, format, DXGI_SWAP_CHAIN_FLAG(0));
+                if let Err(e) = r {
+                    return Err(self.fail(e, "ResizeBuffers"));
+                }
+                let chain: IDXGISwapChain3 = swapchain.cast().map_err(err("IDXGISwapChain3"))?;
                 chain.SetColorSpace1(space).map_err(err("SetColorSpace1"))?;
             }
         }
@@ -115,8 +122,12 @@ impl Renderer {
 
     /// The views of the buffer, and the layer in between when standard white has to be scaled.
     pub(crate) fn create_rtv(&mut self) -> Result<(), String> {
+        let Some(swapchain) = self.swapchain.clone() else { return Err("no swap chain".into()) };
         unsafe {
-            let back: ID3D11Texture2D = self.swapchain.GetBuffer(0).map_err(err("GetBuffer"))?;
+            let back: ID3D11Texture2D = match swapchain.GetBuffer(0) {
+                Ok(b) => b,
+                Err(e) => return Err(self.fail(e, "GetBuffer")),
+            };
             let mut rtv = None;
             if self.output.float {
                 self.device.CreateRenderTargetView(&back, None, Some(&mut rtv)).map_err(err("CreateRenderTargetView"))?;
@@ -180,8 +191,9 @@ impl Renderer {
     /// floating-point buffer the linear scRGB numbers, for the 8-bit one the sRGB bytes / 255. For tests.
     pub fn frame_pixels(&mut self) -> Result<Vec<[f32; 4]>, String> {
         self.compose()?;
+        let Some(swapchain) = self.swapchain.clone() else { return Err("no swap chain".into()) };
         unsafe {
-            let back: ID3D11Texture2D = self.swapchain.GetBuffer(0).map_err(err("GetBuffer"))?;
+            let back: ID3D11Texture2D = swapchain.GetBuffer(0).map_err(err("GetBuffer"))?;
             let mut td = D3D11_TEXTURE2D_DESC::default();
             back.GetDesc(&mut td);
             td.Usage = D3D11_USAGE_STAGING;

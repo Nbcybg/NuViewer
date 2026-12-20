@@ -1,8 +1,11 @@
 //! The folder as the gallery sees it: entries (folders and files), how they are filtered, searched and ordered, and
 //! which of them are selected. No drawing and no window in here.
 
+use crate::columns::Col;
 use crate::groups::{compare_keys, key_of, spans, Clock, Group, GroupSpan, Key};
 use nv_core::collections::{self, Collection};
+use nv_core::criteria::Match;
+use nv_core::facts::Facts;
 use nv_core::folder::{natural_cmp, shuffle_key, SortKey};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -246,7 +249,24 @@ pub struct Order {
     pub shuffle: Option<u64>,
 }
 
-fn compare(a: &Entry, b: &Entry, o: Order) -> std::cmp::Ordering {
+/// What sorting by a details column needs besides the entries: the facts read in the background and the ratings.
+/// `col` is `None` while the plain folder key (`Order`) is the sort.
+#[derive(Clone, Copy)]
+pub struct FactOrder<'a> {
+    pub col: Option<Col>,
+    pub facts: &'a HashMap<u64, Facts>,
+    pub ratings: &'a HashMap<u64, nv_core::xmp::Meta>,
+    /// A search's root, so the Folder column sorts the paths it shows (relative under it).
+    pub folder_root: Option<&'a Path>,
+}
+
+impl<'a> FactOrder<'a> {
+    pub fn none(facts: &'a HashMap<u64, Facts>, ratings: &'a HashMap<u64, nv_core::xmp::Meta>) -> Self {
+        FactOrder { col: None, facts, ratings, folder_root: None }
+    }
+}
+
+fn compare(a: &Entry, b: &Entry, o: Order, f: FactOrder) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a.is_dir(), b.is_dir()) {
         (true, false) => return Ordering::Less,
@@ -257,6 +277,10 @@ fn compare(a: &Entry, b: &Entry, o: Order) -> std::cmp::Ordering {
     if let (Some(seed), false) = (o.shuffle, a.is_dir()) {
         return shuffle_key(&a.path, seed).cmp(&shuffle_key(&b.path, seed)).then_with(by_name);
     }
+    if let Some(col) = f.col {
+        // A fact column sorts itself (unknown values always last, in both directions); the name breaks its ties.
+        return compare_column(a, b, col, f, o.descending).then_with(by_name);
+    }
     let key = match o.key {
         SortKey::Name => by_name(),
         SortKey::Modified => a.modified.cmp(&b.modified).then_with(by_name),
@@ -266,9 +290,100 @@ fn compare(a: &Entry, b: &Entry, o: Order) -> std::cmp::Ordering {
     if o.descending { key.reverse() } else { key }
 }
 
+/// The Folder column with a root: a folder under `root` is shown relative to it (the root itself as "."), anything
+/// else (or no root) with its full path.
+pub fn folder_text_under(e: &Entry, root: Option<&Path>) -> String {
+    let Some(parent) = e.path.parent() else { return String::new() };
+    match root {
+        Some(r) => match parent.strip_prefix(r) {
+            Ok(rest) if rest.as_os_str().is_empty() => ".".to_string(),
+            Ok(rest) => rest.display().to_string(),
+            Err(_) => parent.display().to_string(),
+        },
+        None => parent.display().to_string(),
+    }
+}
+
+/// An entry as the criteria test it (name, extension, folder or file, size, date).
+pub fn item_of(e: &Entry) -> nv_core::criteria::Item {
+    nv_core::criteria::Item { name: e.name.clone(), ext: e.ext.clone(), is_dir: e.is_dir(), size: e.size, modified: (e.modified > 0).then_some(e.modified) }
+}
+
+/// Does an entry whose criteria answer is `answer` stay in the list?
+///
+/// Yes keeps it, No drops it. Unknown keeps it only while what it needs has really not been read yet:
+/// - facts: the criteria asks them, this kind of file is one whose facts get read (a folder has none), and none
+///   was read for it yet;
+/// - a rating or label: the ratings pass of the listing is still running.
+///
+/// Everything else that is Unknown goes: a broken video or a text file whose facts were read and hold no width, an
+/// online-only file (read as empty), a folder.
+pub fn criteria_keeps(answer: Match, e: &Entry, c: &nv_core::criteria::Criteria, facts: Option<&Facts>, ratings_done: bool) -> bool {
+    match answer {
+        Match::Yes => true,
+        Match::No => false,
+        Match::Unknown => {
+            let waiting_facts = c.needs_facts() && crate::app::App::reads_facts(e.kind) && facts.is_none();
+            let waiting_rating = c.needs_meta() && !ratings_done;
+            waiting_facts || waiting_rating
+        }
+    }
+}
+
+/// Compare two values that may be unknown (None): an unknown value comes last in both directions, never a guess.
+fn opt_cmp<T: PartialOrd>(a: Option<T>, b: Option<T>, desc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            let o = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+            if desc { o.reverse() } else { o }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn opt_text(a: Option<&str>, b: Option<&str>, desc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            let o = natural_cmp(x, y);
+            if desc { o.reverse() } else { o }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn compare_column(a: &Entry, b: &Entry, col: Col, f: FactOrder, desc: bool) -> std::cmp::Ordering {
+    let fa = f.facts.get(&a.id);
+    let fb = f.facts.get(&b.id);
+    let dims = |x: Option<&Facts>| x.and_then(|x| match (x.width, x.height) { (Some(w), Some(h)) => Some((w as u64 * h as u64, w)), _ => None });
+    match col {
+        Col::Folder => opt_text(Some(&folder_text_under(a, f.folder_root)), Some(&folder_text_under(b, f.folder_root)), desc),
+        Col::Dimensions => opt_cmp(dims(fa), dims(fb), desc),
+        Col::Length => opt_cmp(fa.and_then(|x| x.duration_ms), fb.and_then(|x| x.duration_ms), desc),
+        Col::Fps => opt_cmp(fa.and_then(|x| x.fps), fb.and_then(|x| x.fps), desc),
+        Col::Frames => opt_cmp(fa.and_then(|x| x.frames), fb.and_then(|x| x.frames), desc),
+        Col::Codec => opt_text(fa.and_then(|x| x.codec.as_deref()), fb.and_then(|x| x.codec.as_deref()), desc),
+        Col::Rating => {
+            let stars = |e: &Entry| f.ratings.get(&e.id).map(|m| m.stars).filter(|s| *s > 0);
+            opt_cmp(stars(a), stars(b), desc)
+        }
+        Col::Tags => {
+            let tags = |x: Option<&Facts>| x.map(|x| x.tags.join(", ")).filter(|t| !t.is_empty());
+            opt_text(tags(fa).as_deref(), tags(fb).as_deref(), desc)
+        }
+        // The plain keys are sorted by `Order`, never through here.
+        Col::Name | Col::Size | Col::Type | Col::Modified => std::cmp::Ordering::Equal,
+    }
+}
+
 /// Indices into `all` of what is shown, in order: filtered by `show` (folders stay unless `folders` is off), by the
 /// search words (every word must be in the name), then sorted.
-pub fn arrange_grouped(all: &[Entry], show: Show, folders: bool, search: &str, order: Order, group: Group, clock: Clock) -> Vec<usize> {
+pub fn arrange_grouped(all: &[Entry], show: Show, folders: bool, search: &str, order: Order, facts: FactOrder, group: Group, clock: Clock) -> Vec<usize> {
     let words: Vec<String> = search.split_whitespace().map(|w| w.to_lowercase()).collect();
     let mut idx: Vec<usize> = (0..all.len())
         .filter(|&i| {
@@ -287,10 +402,10 @@ pub fn arrange_grouped(all: &[Entry], show: Show, folders: bool, search: &str, o
         }
         idx.sort_by(|&a, &b| {
             let (ka, kb) = (keys[a].as_ref().unwrap(), keys[b].as_ref().unwrap());
-            compare_keys(ka, kb, group.descending).then_with(|| compare(&all[a], &all[b], order))
+            compare_keys(ka, kb, group.descending).then_with(|| compare(&all[a], &all[b], order, facts))
         });
     } else {
-        idx.sort_by(|&a, &b| compare(&all[a], &all[b], order));
+        idx.sort_by(|&a, &b| compare(&all[a], &all[b], order, facts));
     }
     idx
 }
@@ -428,12 +543,14 @@ pub fn duplicate_groups(hashes: &HashMap<u64, u64>, level: SimFilter) -> Vec<Vec
     }
 }
 
-/// What a listing shows: a folder on disk, or a collection (a `.lst` file of paths from many folders).
+/// What a listing shows: a folder on disk, a collection (a `.lst` file of paths from many folders), or the hits of a
+/// search that walked a folder's subfolders or the whole computer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ListingKind {
     #[default]
     Folder,
     Collection,
+    Search,
 }
 
 /// The collection a listing shows: its file and its parsed paths (kept so adding / removing / saving works on the same data).
@@ -451,12 +568,24 @@ impl CollectionView {
 
 /// The folder (or collection) being shown.
 pub struct Listing {
-    /// `dir` is the folder, or for a collection its `.lst` file (a path the rest of the program can navigate to).
+    /// `dir` is the folder, or for a collection its `.lst` file (a path the rest of the program can navigate to);
+    /// for a search it stays the folder the search was started from (the hits are in `all`).
     pub kind: ListingKind,
     pub collection: Option<CollectionView>,
     /// Paths the last missing check (or a delete / move) found gone, by `collections::normalize_key`. They stay listed.
     pub missing: HashSet<String>,
     pub dir: PathBuf,
+    /// A search's root: the Folder column shows a hit's folder relative to it (or the full path when `search_relative`
+    /// is off, a whole-computer search).
+    pub search_root: PathBuf,
+    pub search_relative: bool,
+    /// The criteria in force on the folder (a live filter in scope "This folder"), if any.
+    pub criteria: Option<nv_core::criteria::Criteria>,
+    /// The background ratings pass for this listing has ended (its stars and labels are all read).
+    pub ratings_done: bool,
+    /// The ids the ratings pass has read (an entry with no stars is read too, it is just empty): a hit that came
+    /// into the view later is not mistaken for a read one.
+    pub ratings_read: HashSet<u64>,
     pub all: Vec<Entry>,
     /// Indices into `all`, filtered and sorted.
     pub view: Vec<usize>,
@@ -464,6 +593,11 @@ pub struct Listing {
     pub folders: bool,
     pub search: String,
     pub order: Order,
+    /// The details column the list is sorted by, when it is not one of the plain folder keys: the gallery's own key on
+    /// top of `order` (`SortKey` is shared with the viewer and stays as it is). `order.key` keeps the last plain key.
+    pub fact_sort: Option<Col>,
+    /// What is known about each file (size, length, fps, frames, codec, tags), by entry id, filled in the background.
+    pub facts: HashMap<u64, Facts>,
     /// Fold image sequences of at least this many frames into one tile (only while sorted by name, ascending).
     pub fold: Option<usize>,
     /// The folded runs: entry index of the first frame -> entry indices of all its frames.
@@ -496,12 +630,19 @@ impl Listing {
             collection: None,
             missing: HashSet::new(),
             dir: PathBuf::new(),
+            search_root: PathBuf::new(),
+            search_relative: false,
+            criteria: None,
+            ratings_done: false,
+            ratings_read: HashSet::new(),
             all: Vec::new(),
             view: Vec::new(),
             show,
             folders: true,
             search: String::new(),
             order,
+            fact_sort: None,
+            facts: HashMap::new(),
             fold: None,
             runs: Default::default(),
             pairs: false,
@@ -520,6 +661,40 @@ impl Listing {
         self.kind == ListingKind::Collection
     }
 
+    /// Are these the hits of a search (the entries come from many folders)?
+    pub fn is_search(&self) -> bool {
+        self.kind == ListingKind::Search
+    }
+
+    /// Where the Folder column cuts a hit's path: the search root's own parent, so a hit in the start folder
+    /// shows the start folder's name and one below it "name\a\b". None for a whole-computer search (full paths).
+    pub fn folder_base(&self) -> Option<&Path> {
+        if !(self.is_search() && self.search_relative) {
+            return None;
+        }
+        self.search_root.parent().filter(|p| !p.as_os_str().is_empty())
+    }
+
+    /// The Folder column of a hit (see `folder_base`).
+    pub fn folder_text(&self, e: &Entry) -> String {
+        folder_text_under(e, self.folder_base())
+    }
+
+    /// Throw every entry away (a new search starts from nothing) but keep the folder it is of.
+    pub fn clear_entries(&mut self) {
+        self.all.clear();
+        self.view.clear();
+        self.facts.clear();
+        self.ratings.clear();
+        self.ratings_done = false;
+        self.ratings_read.clear();
+        self.clear_hashes();
+        self.runs.clear();
+        self.pair_raws.clear();
+        self.groups.clear();
+        self.missing.clear();
+    }
+
     /// Is this path one of the entries the last check found missing? (With nothing flagged this costs one empty-set
     /// test, so the ordinary folder view does no path work per tile.)
     pub fn missing_of(&self, p: &Path) -> bool {
@@ -535,10 +710,29 @@ impl Listing {
         if self.dir != dir {
             self.clear_hashes();
             self.ratings.clear();
+            self.ratings_done = false;
+            self.ratings_read.clear();
+            self.facts.clear();
         }
         self.dir = dir;
         self.all = all;
         self.rearrange();
+    }
+
+    /// The label of what the list is sorted by (a details column when that is the sort).
+    pub fn sort_label(&self) -> &'static str {
+        self.fact_sort.map(|c| c.label()).unwrap_or_else(|| self.order.key.label())
+    }
+
+    /// Does the header of `col` carry the sort arrow?
+    pub fn sort_arrow_on(&self, col: Col) -> bool {
+        if self.order.shuffle.is_some() {
+            return false;
+        }
+        match col.base_key() {
+            Some(k) => self.fact_sort.is_none() && self.order.key == k,
+            None => self.fact_sort == Some(col),
+        }
     }
 
     /// One perceptual hash arrived from the scan: add it to the list and to the filter's index (if that is on).
@@ -600,9 +794,16 @@ impl Listing {
 
     pub fn rearrange(&mut self) {
         let clock = Clock::local();
-        self.view = arrange_grouped(&self.all, self.show, self.folders, &self.search, self.order, self.group, clock);
+        let root = self.folder_base();
+        let facts = FactOrder { col: self.fact_sort, folder_root: root, ..FactOrder::none(&self.facts, &self.ratings) };
+        // A search whose criteria names types or extensions shows what it found: the Show filter would hide a
+        // document asked for behind "pictures only" (the walk counts the same way).
+        let show = if self.is_search() && self.criteria.as_ref().is_some_and(|c| !c.kinds.is_empty() || !c.extensions.is_empty()) { Show::All } else { self.show };
+        self.view = arrange_grouped(&self.all, show, self.folders, &self.search, self.order, facts, self.group, clock);
         self.pair_raws.clear();
-        if self.pairs {
+        // A search's hits come from many folders: folding them into sequences or pairing RAW + JPG would reach
+        // across folders, so a search listing shows every hit as it is.
+        if self.pairs && !self.is_search() {
             let (kept, raws) = group_pairs(&self.all, &self.view);
             self.view = kept;
             self.pair_raws = raws;
@@ -617,8 +818,20 @@ impl Listing {
             let keep = self.sim_cache.as_mut().map(|(_, index)| index.partners()).unwrap_or_default();
             self.view.retain(|&k| all[k].is_dir() || keep.contains(&all[k].id));
         }
+        // The advanced criteria (a live filter in a folder; a search listing's hits were tested by the walk).
+        if let Some(c) = &self.criteria {
+            if !self.is_search() {
+                let (all, facts, ratings, done) = (&self.all, &self.facts, &self.ratings, self.ratings_done);
+                self.view.retain(|&k| {
+                    let e = &all[k];
+                    let f = facts.get(&e.id);
+                    let answer = c.matches(&item_of(e), f, ratings.get(&e.id));
+                    criteria_keeps(answer, e, c, f, done)
+                });
+            }
+        }
         self.runs.clear();
-        if let Some(min) = self.fold.filter(|_| self.order.key == SortKey::Name && !self.order.descending && self.order.shuffle.is_none()) {
+        if let Some(min) = self.fold.filter(|_| !self.is_search() && self.order.key == SortKey::Name && !self.order.descending && self.order.shuffle.is_none() && self.fact_sort.is_none()) {
             let (kept, runs) = fold_sequences(&self.all, &self.view, min);
             self.view = kept;
             self.runs = runs;
@@ -820,7 +1033,32 @@ mod tests {
 
     /// The plain order (no grouping), as the tests below use it.
     fn arrange(all: &[Entry], show: Show, folders: bool, search: &str, order: Order) -> Vec<usize> {
-        arrange_grouped(all, show, folders, search, order, Group::default(), Clock::local())
+        let (facts, ratings) = (HashMap::new(), HashMap::new());
+        arrange_grouped(all, show, folders, search, order, FactOrder::none(&facts, &ratings), Group::default(), Clock::local())
+    }
+
+    #[test]
+    fn a_fact_column_sorts_known_values_and_keeps_unknown_ones_last_both_ways() {
+        let all = sample();
+        let mut facts = HashMap::new();
+        facts.insert(all[0].id, Facts { width: Some(1920), height: Some(1080), ..Default::default() }); // img10.jpg
+        facts.insert(all[1].id, Facts { width: Some(640), height: Some(480), ..Default::default() }); // img2.jpg
+        facts.insert(all[5].id, Facts { width: Some(1920), height: Some(1080), ..Default::default() }); // a.png, same pixels as img10
+        let ratings = HashMap::new();
+        let by = |desc: bool| {
+            let f = FactOrder { col: Some(Col::Dimensions), facts: &facts, ratings: &ratings, folder_root: None };
+            let v = arrange_grouped(&all, Show::All, true, "", Order { descending: desc, ..Order::default() }, f, Group::default(), Clock::local());
+            names(&all, &v)
+        };
+        // Sub is a folder (always first); then by pixel count, then width, then name; no facts = last, by name.
+        let up = by(false);
+        assert_eq!(up, ["Sub", "img2.jpg", "a.png", "img10.jpg", "notes.txt", "raw1.raf"]);
+        let down = by(true);
+        assert_eq!(down, ["Sub", "a.png", "img10.jpg", "img2.jpg", "notes.txt", "raw1.raf"], "the known values reverse, the unknown ones stay last");
+        // A column whose value nobody has keeps the name order (the tie-break).
+        let f = FactOrder { col: Some(Col::Codec), facts: &facts, ratings: &ratings, folder_root: None };
+        let v = arrange_grouped(&all, Show::All, true, "", Order::default(), f, Group::default(), Clock::local());
+        assert_eq!(names(&all, &v), ["Sub", "a.png", "img2.jpg", "img10.jpg", "notes.txt", "raw1.raf"]);
     }
 
     #[test]
@@ -968,7 +1206,8 @@ mod tests {
         use crate::groups::GroupBy;
         let all = sample();
         let clock = Clock { now: 100, utc_offset_minutes: 0 };
-        let g = |by, descending, order: Order| names(&all, &arrange_grouped(&all, Show::All, true, "", order, Group { by, descending }, clock));
+        let (facts, ratings) = (HashMap::new(), HashMap::new());
+        let g = |by, descending, order: Order| names(&all, &arrange_grouped(&all, Show::All, true, "", order, FactOrder::none(&facts, &ratings), Group { by, descending }, clock));
         // Type: folders first, then JPG (img2, img10 by name), PNG, RAF, TXT.
         assert_eq!(g(GroupBy::Type, false, Order::default()), ["Sub", "img2.jpg", "img10.jpg", "a.png", "raw1.raf", "notes.txt"]);
         assert_eq!(g(GroupBy::Type, true, Order::default()), ["Sub", "notes.txt", "raw1.raf", "a.png", "img2.jpg", "img10.jpg"]);
@@ -1161,5 +1400,108 @@ mod tests {
     #[test]
     fn ids_ignore_case() {
         assert_eq!(path_id(Path::new("C:\\A\\b.JPG")), path_id(Path::new("c:\\a\\B.jpg")));
+    }
+
+    fn search_hit(rel: &str) -> Entry {
+        let path = PathBuf::from(format!(r"C:\root\{rel}"));
+        let ext = Path::new(rel).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        Entry { id: path_id(&path), path, name: rel.rsplit('\\').next().unwrap_or(rel).to_string(), ext, kind: Kind::Picture, size: 1, modified: 1 }
+    }
+
+    #[test]
+    fn a_search_shows_where_its_hits_are() {
+        let mut l = Listing::new(Show::All, Order::default());
+        l.kind = ListingKind::Search;
+        l.search_root = PathBuf::from(r"C:\root");
+        assert!(l.is_search() && !l.is_collection());
+        assert_eq!(l.folder_text(&search_hit("a.jpg")), r"C:\root", "the full path without a folder search");
+        l.search_relative = true;
+        // Relative to the start folder's parent: the start folder's own name, then name\a\b below it.
+        assert_eq!(l.folder_text(&search_hit("a.jpg")), "root");
+        assert_eq!(l.folder_text(&search_hit(r"sub\b.jpg")), r"root\sub");
+        assert_eq!(l.folder_text(&search_hit(r"sub\deep\c.jpg")), r"root\sub\deep");
+        assert_eq!(folder_text_under(&search_hit(r"sub\b.jpg"), Some(Path::new(r"C:\elsewhere"))), r"C:\root\sub", "not under the root: the full path");
+    }
+
+    #[test]
+    fn a_search_never_pairs_or_folds_across_folders() {
+        let mut l = Listing::new(Show::All, Order::default());
+        l.kind = ListingKind::Search;
+        l.pairs = true;
+        l.fold = Some(2);
+        let mut all = vec![search_hit(r"one\shot_0001.png"), search_hit(r"two\shot_0002.png")];
+        all.push(search_hit(r"one\pair.jpg"));
+        all.push(search_hit(r"two\pair.cr3"));
+        all[3].kind = Kind::Raw;
+        l.set_entries(PathBuf::from(r"C:\root"), all);
+        assert_eq!(l.len(), 4, "four hits stay four (a numbered pair and a RAW / JPG pair from different folders do not merge)");
+        assert!(l.runs.is_empty() && l.pair_raws.is_empty());
+    }
+
+    #[test]
+    fn a_criteria_filters_live_but_keeps_what_is_not_known_yet() {
+        use nv_core::criteria::Criteria;
+        let mut l = Listing::new(Show::All, Order::default());
+        l.set_entries(PathBuf::from(r"C:\t"), vec![entry("beach.jpg", Kind::Picture, 10, 20), entry("forest.jpg", Kind::Picture, 10, 20), entry("beach.png", Kind::Picture, 10, 20)]);
+        l.criteria = Some(Criteria { name: vec!["beach".into()], ..Criteria::default() });
+        l.rearrange();
+        assert_eq!(l.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["beach.jpg", "beach.png"]);
+        // A width nobody has read yet is Unknown, not No: the file stays until the facts arrive.
+        l.criteria = Some(Criteria { width_from: Some(1000), ..Criteria::default() });
+        l.rearrange();
+        assert_eq!(l.len(), 3);
+        let id = l.all[0].id;
+        l.facts.insert(id, Facts { width: Some(100), ..Default::default() });
+        l.rearrange();
+        assert_eq!(l.len(), 2, "the one known to be too narrow is gone");
+        l.criteria = None;
+        l.rearrange();
+        assert_eq!(l.len(), 3, "no criteria: everything");
+    }
+
+    #[test]
+    fn an_unknown_entry_stays_only_while_what_it_needs_is_unread() {
+        use nv_core::criteria::Criteria;
+        let video = entry("clip.mp4", Kind::Other, 10, 10);
+        let text = entry("notes.txt", Kind::Document, 10, 10);
+        let folder = entry("sub", Kind::Folder, 0, 10);
+        let no_facts = Facts::default();
+        let width = Criteria { width_from: Some(300), ..Criteria::default() };
+        // A broken video: kept before its facts are read, out once they were read and hold no width.
+        assert!(criteria_keeps(Match::Unknown, &video, &width, None, true));
+        assert!(!criteria_keeps(Match::Unknown, &video, &width, Some(&no_facts), true));
+        // A text file: out once read (it has no width either).
+        assert!(!criteria_keeps(Match::Unknown, &text, &width, Some(&no_facts), true));
+        // A folder has no facts coming: out at once.
+        assert!(!criteria_keeps(Match::Unknown, &folder, &width, None, true));
+        // An online-only file is read as empty facts, so it goes like the broken one.
+        assert!(!criteria_keeps(Match::Unknown, &video, &width, Some(&no_facts), true));
+        // Yes and No are plain, whatever is being read.
+        assert!(criteria_keeps(Match::Yes, &folder, &width, None, false));
+        assert!(!criteria_keeps(Match::No, &video, &width, None, false));
+        // A rating criterion: kept while the ratings pass runs, out when it is done.
+        let stars = Criteria { rating: Some(4), ..Criteria::default() };
+        assert!(criteria_keeps(Match::Unknown, &video, &stars, None, false));
+        assert!(!criteria_keeps(Match::Unknown, &video, &stars, None, true));
+        // Combined width + rating: the facts are read but the stars are not -> kept; both done -> out.
+        let both = Criteria { width_from: Some(300), rating: Some(4), ..Criteria::default() };
+        assert!(criteria_keeps(Match::Unknown, &video, &both, Some(&no_facts), false));
+        assert!(!criteria_keeps(Match::Unknown, &video, &both, Some(&no_facts), true));
+        // Facts not read yet: kept even when the ratings pass is over.
+        assert!(criteria_keeps(Match::Unknown, &video, &width, None, true));
+    }
+
+    /// How long a re-sort of the biggest search (`MAX_HITS`) takes: the sort spacing of `search.rs` grows with it.
+    /// `cargo test -p nugallery --bin nugallery measure_100k_sort -- --ignored --nocapture`
+    #[test]
+    #[ignore = "only prints the time of a 100 000 entry re-sort; run by hand"]
+    fn measure_100k_sort() {
+        let all: Vec<Entry> = (0..100_000).map(|i| entry(&format!("f{i:06}.jpg"), Kind::Picture, i as u64, i as i64)).collect();
+        let mut l = Listing::new(Show::All, Order::default());
+        l.set_entries(PathBuf::from(r"C:\big"), all);
+        let t = std::time::Instant::now();
+        l.rearrange();
+        println!("rearrange of 100 000 entries: {:?}", t.elapsed());
+        assert_eq!(l.len(), 100_000);
     }
 }

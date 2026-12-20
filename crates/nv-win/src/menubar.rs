@@ -8,10 +8,13 @@
 //! 2. on resize / every frame that draws it: `bar.layout(width, dpi, |s| text_width(s))`;
 //! 3. `bar.pointer(x, y, dpi)` from mouse moves (returns true if the bar needs a redraw); `bar.alt_tap()` from `Event::AltTap`;
 //! 4. when `bar.visible()`, draw `bar.rects()` / `bar.labels()` (underline `bar.mnemonic_of(i)`), highlight `bar.hot()`;
-//! 5. a click on a label, or `bar.key(vk, alt)` returning `Some(i)`, → build that menu's entries and call `bar.run(hwnd, i, &entries)`.
+//! 5. a click on a label, or `bar.key(vk, alt)` returning `Some(i)`, → loop: `bar.mark_open(i)`, draw a frame,
+//!    `bar.run(hwnd, i, &entries)`, and on `Outcome::Switch(j)` go round again with j.
 
-use crate::menu::{popup as popup_at, Entry};
-use windows::Win32::Foundation::HWND;
+use crate::menu::{popup_bar, BarInfo, BarResult, Entry};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
 
 /// Height of the bar in logical pixels.
 pub const BAR_H: f32 = 28.0;
@@ -27,6 +30,32 @@ pub enum Nav {
     Close,
 }
 
+/// What a left press on the bar is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Press {
+    /// One of the end buttons (the bar has closed).
+    Nav(Nav),
+    /// A title: the caller opens its menu.
+    Title(usize),
+    /// On the strip but not on a title: the bar has closed, nothing else happens.
+    Strip,
+    /// The keyboard-opened bar let go; the press may still go on to the picture.
+    LetGo,
+    /// Nothing of the bar's.
+    Off,
+}
+
+/// What ended the menu of a title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// An entry was picked: its id.
+    Picked(u32),
+    /// The user asked for another title: show that menu instead.
+    Switch(usize),
+    /// Dismissed (the bar has already decided how much of itself stays).
+    Closed,
+}
+
 pub struct MenuBar {
     /// Labels as written, with `&` before the mnemonic letter.
     labels: Vec<String>,
@@ -39,12 +68,17 @@ pub struct MenuBar {
     nav_hot: Option<Nav>,
     /// A popup is open under this label.
     open: Option<usize>,
+    /// The open menu was reached with a key (Alt+letter, Enter, Down): Esc then leaves the bar for the keyboard,
+    /// even when the bar itself was not in keyboard mode yet.
+    key_opened: bool,
     width: f32,
+    /// The scale of the last layout (the sizes in `rects` are pixels at it).
+    dpi: f32,
 }
 
 impl MenuBar {
     pub fn new(labels: &[&str]) -> MenuBar {
-        MenuBar { labels: labels.iter().map(|s| nv_text::tr(s).into_owned()).collect(), rects: Vec::new(), keyboard: false, pointer: false, hot: None, nav_hot: None, open: None, width: 0.0 }
+        MenuBar { labels: labels.iter().map(|s| nv_text::tr(s).into_owned()).collect(), rects: Vec::new(), keyboard: false, pointer: false, hot: None, nav_hot: None, open: None, key_opened: false, width: 0.0, dpi: 1.0 }
     }
 
     pub fn len(&self) -> usize {
@@ -100,6 +134,7 @@ impl MenuBar {
     /// Place the labels left to right; `measure` gives the width of a plain label in pixels.
     pub fn layout(&mut self, width: f32, dpi: f32, mut measure: impl FnMut(&str) -> f32) {
         self.width = width;
+        self.dpi = dpi;
         self.rects.clear();
         let (pad, mut x) = (12.0 * dpi, NAV_W * dpi);
         let h = self.height(dpi);
@@ -176,6 +211,7 @@ impl MenuBar {
     /// Esc, or a click somewhere else: the keyboard lets go.
     pub fn close(&mut self) {
         self.keyboard = false;
+        self.key_opened = false;
         self.pointer = false;
         self.hot = None;
         self.open = None;
@@ -190,6 +226,7 @@ impl MenuBar {
                 let found = self.labels.iter().position(|l| l.find('&').and_then(|a| l[a + 1..].chars().next()).map(|c| c.to_ascii_lowercase()) == Some(ch));
                 if let Some(i) = found {
                     self.hot = Some(i);
+                    self.key_opened = true;
                     return Some(i);
                 }
             }
@@ -216,17 +253,119 @@ impl MenuBar {
         self.keyboard
     }
 
-    /// Show the popup of label `i` under it and wait for the choice. The bar stays visible while the menu is open; the
-    /// keyboard let go of it afterwards. Returns the id of the entry picked.
-    pub fn run(&mut self, hwnd: HWND, i: usize, entries: &[Entry]) -> Option<u32> {
-        let r = *self.rects.get(i)?;
+    /// Show the popup of label `i` under it and wait. The bar stays visible while the menu is open. Returns what ended
+    /// it: on `Outcome::Switch(j)` the caller shows title j's menu instead (mark it open, draw, run again).
+    pub fn run(&mut self, hwnd: HWND, i: usize, entries: &[Entry]) -> Outcome {
+        let Some(r) = self.rects.get(i).copied() else { return Outcome::Closed };
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut origin);
+        }
+        let titles: Vec<[i32; 4]> = self.rects.iter().map(|r| [r[0] as i32 + origin.x, r[1] as i32 + origin.y, r[2] as i32 + origin.x, r[3] as i32 + origin.y]).collect();
+        let strip = [origin.x, origin.y, origin.x + self.width as i32, origin.y + self.height(self.dpi) as i32];
+        self.mark_open(i);
+        let info = BarInfo { titles: &titles, strip, open: i, keyboard: self.keyboard || self.key_opened };
+        match popup_bar(hwnd, r[0] as i32, r[3] as i32, &info, entries) {
+            BarResult::Switch(j) => {
+                self.mark_open(j);
+                Outcome::Switch(j)
+            }
+            BarResult::Picked(id) => {
+                self.settle(hwnd);
+                Outcome::Picked(id)
+            }
+            BarResult::Keep => {
+                self.open = None;
+                self.keyboard = true;
+                self.key_opened = false;
+                self.hot = Some(i);
+                Outcome::Closed
+            }
+            BarResult::Closed => {
+                self.settle(hwnd);
+                Outcome::Closed
+            }
+        }
+    }
+
+    /// The menu of title `i` is about to be shown: highlight it, so the frame drawn just before `run` shows it open.
+    pub fn mark_open(&mut self, i: usize) {
         self.open = Some(i);
-        let picked = popup_at(hwnd, r[0] as i32, r[3] as i32, entries);
+        self.hot = Some(i);
+    }
+
+    /// The title after `i`, wrapping.
+    pub fn next(&self, i: usize) -> usize {
+        if self.labels.is_empty() {
+            0
+        } else {
+            (i + 1) % self.labels.len()
+        }
+    }
+
+    /// The title before `i`, wrapping.
+    pub fn prev(&self, i: usize) -> usize {
+        if self.labels.is_empty() {
+            0
+        } else {
+            (i + self.labels.len() - 1) % self.labels.len()
+        }
+    }
+
+    /// A left press: on a title it opens that menu, on an end button it does that, on the strip it just closes the bar.
+    pub fn press(&mut self, x: i32, y: i32, dpi: f32) -> Press {
+        if self.visible() && (y as f32) < self.height(dpi) {
+            if let Some(n) = self.nav_hit(x as f32, y as f32, dpi) {
+                self.close();
+                return Press::Nav(n);
+            }
+            match self.hit(x as f32, y as f32) {
+                Some(i) => {
+                    self.key_opened = false;
+                    return Press::Title(i);
+                }
+                None => {
+                    self.close();
+                    return Press::Strip;
+                }
+            }
+        }
+        if self.keyboard {
+            self.close();
+            return Press::LetGo;
+        }
+        Press::Off
+    }
+
+    /// The pointer is at (x, y) client pixels with no menu open: the bar shows on the strip or on the top edge.
+    fn follow(&mut self, x: i32, y: i32) {
+        let (fx, fy) = (x as f32, y as f32);
+        let on_strip = fy >= 0.0 && fy < self.height(self.dpi) && fx >= 0.0 && (self.width <= 0.0 || fx < self.width);
+        self.pointer = on_strip || fy < EDGE * self.dpi;
+        self.hot = if on_strip { self.hit(fx, fy) } else { None };
+        self.nav_hot = if on_strip { self.nav_hit(fx, fy, self.dpi) } else { None };
+    }
+
+    /// After a menu: the bar stays only while the real pointer is still on it, else it goes as before.
+    fn settle(&mut self, hwnd: HWND) {
         self.open = None;
         self.keyboard = false;
-        self.pointer = false;
+        self.key_opened = false;
         self.hot = None;
-        picked
+        self.nav_hot = None;
+        self.pointer = false;
+        let mut p = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut p).is_err() {
+                return;
+            }
+            let under = WindowFromPoint(p);
+            if under.0.is_null() || GetAncestor(under, GA_ROOT) != hwnd {
+                return;
+            }
+            let _ = ScreenToClient(hwnd, &mut p);
+        }
+        self.follow(p.x, p.y);
     }
 }
 
@@ -292,5 +431,51 @@ mod tests {
         b.alt_tap();
         b.key(0x1B, false);
         assert!(!b.visible());
+    }
+
+    #[test]
+    fn next_and_previous_wrap() {
+        let b = bar();
+        assert_eq!(b.next(0), 1);
+        assert_eq!(b.next(2), 0);
+        assert_eq!(b.prev(0), 2);
+        assert_eq!(b.prev(1), 0);
+    }
+
+    #[test]
+    fn a_press_on_the_bar_opens_a_title_or_closes_it() {
+        let mut b = bar();
+        b.pointer(500, 1, 1.0);
+        assert_eq!(b.press(5, 10, 1.0), Press::Nav(Nav::Back));
+        assert!(!b.visible(), "an end button closes the bar");
+        b.pointer(500, 1, 1.0);
+        let r = b.rects()[1];
+        assert_eq!(b.press(((r[0] + r[2]) / 2.0) as i32, 10, 1.0), Press::Title(1));
+        assert!(b.visible(), "opening a title keeps the bar");
+        // the empty end of the strip, past the last title: closed, and nothing under it gets the press
+        assert_eq!(b.press(940, 10, 1.0), Press::Strip);
+        assert!(!b.visible());
+        // below the strip the press is not the bar's
+        assert_eq!(b.press(500, 100, 1.0), Press::Off);
+    }
+
+    #[test]
+    fn a_keyboard_bar_lets_go_on_a_press_away_from_it() {
+        let mut b = bar();
+        b.alt_tap();
+        assert!(b.visible());
+        assert_eq!(b.press(500, 100, 1.0), Press::LetGo);
+        assert!(!b.visible());
+    }
+
+    #[test]
+    fn after_a_menu_the_bar_stays_only_while_the_pointer_is_on_it() {
+        let mut b = bar();
+        b.follow(100, 10); // on the strip, over a title (the open menu just closed under the pointer)
+        assert!(b.visible() && b.hot() == Some(1));
+        b.follow(500, 400); // the pointer went away with the menu
+        assert!(!b.visible());
+        b.follow(500, 1); // the top edge still reveals it
+        assert!(b.visible());
     }
 }

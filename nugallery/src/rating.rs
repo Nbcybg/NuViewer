@@ -15,10 +15,18 @@ const LOOK_BYTES: u64 = 96 * 1024;
 impl App {
     /// After a folder was read: look up every picture's rating off the UI thread. Results arrive in chunks (`Msg::Ratings`).
     pub fn start_ratings(&mut self) {
+        self.listing.ratings_done = false;
+        self.listing.ratings_read.clear();
         let work: Vec<(u64, PathBuf)> = self.listing.all.iter().filter(|e| matches!(e.kind, Kind::Picture | Kind::Raw)).map(|e| (e.id, e.path.clone())).collect();
         if work.is_empty() {
+            self.listing.ratings_done = true;
             return;
         }
+        self.read_ratings(work);
+    }
+
+    /// Read these pictures' ratings off the UI thread; the empty chunk at the end says the pass is over.
+    fn read_ratings(&mut self, work: Vec<(u64, PathBuf)>) {
         let (tx, wake, gen) = (self.tx.clone(), self.wake.clone(), self.scan_gen);
         std::thread::spawn(move || {
             for chunk in work.chunks(200) {
@@ -29,22 +37,61 @@ impl App {
                 }
                 wake();
             }
+            // The end marker: an empty chunk (a picture that cannot be read never leaves the pass unfinished).
+            let _ = tx.send(Msg::Ratings { gen, items: Vec::new() });
+            wake();
         });
+    }
+
+    /// The view grew after the ratings pass ended (a filter cleared, a word removed): read the rated kinds it has
+    /// never read, so a rating / label criteria does not drop them as "unknown" for ever.
+    pub fn queue_new_ratings(&mut self) {
+        if !self.listing.ratings_done || self.loading.is_some() {
+            return;
+        }
+        if !self.listing.criteria.as_ref().is_some_and(|c| c.needs_meta()) {
+            return;
+        }
+        let todo: Vec<(u64, PathBuf)> = self
+            .listing
+            .view
+            .iter()
+            .filter_map(|&k| {
+                let e = &self.listing.all[k];
+                (matches!(e.kind, Kind::Picture | Kind::Raw) && !self.listing.ratings_read.contains(&e.id)).then(|| (e.id, e.path.clone()))
+            })
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        self.listing.ratings_done = false;
+        self.read_ratings(todo);
     }
 
     /// A chunk of ratings arrived for the folder that is showing.
     pub fn on_ratings(&mut self, gen: u64, items: Vec<(u64, Meta)>) {
-        if gen != self.scan_gen || items.is_empty() {
+        if gen != self.scan_gen {
+            return;
+        }
+        if items.is_empty() {
+            // The pass is over: a criteria on stars or a label knows every answer now.
+            self.listing.ratings_done = true;
+            if self.listing.criteria.as_ref().is_some_and(|c| c.needs_meta()) {
+                self.rearrange_keeping_focus();
+            }
+            self.queue_new_ratings(); // the view may have grown while it ran
             return;
         }
         let mut changed = false;
         for (id, meta) in items {
+            self.listing.ratings_read.insert(id);
             changed |= if meta.is_empty() { self.listing.ratings.remove(&id).is_some() } else { self.listing.ratings.insert(id, meta) != Some(meta) };
         }
         if !changed {
             return;
         }
-        if self.listing.rating_filter != Filter::All {
+        // The stars are a sortable column too: a list sorted by them (or filtered by a criteria) follows as they arrive.
+        if self.listing.rating_filter != Filter::All || self.listing.fact_sort == Some(crate::columns::Col::Rating) || self.listing.criteria.as_ref().is_some_and(|c| c.needs_meta()) {
             self.rearrange_keeping_focus();
         } else {
             nv_win::invalidate(self.hwnd);
@@ -186,7 +233,7 @@ impl App {
         for p in wrote {
             self.note_self_write(&p);
         }
-        if self.listing.rating_filter != Filter::All {
+        if self.listing.rating_filter != Filter::All || self.listing.fact_sort == Some(crate::columns::Col::Rating) {
             self.rearrange_keeping_focus();
         }
         match failed {

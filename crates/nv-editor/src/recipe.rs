@@ -50,6 +50,11 @@ impl Group {
 /// The largest size of a number typed into a slider.
 pub const TYPED_LIMIT: f32 = 1.0e6;
 
+/// The lowest gamma that is applied. The tone curve raises the value to `1 / gamma`, so 0 (an infinite power) turned
+/// the picture black and a negative one gave infinities; the slider already stops at its minimum, typed numbers are
+/// held there too.
+pub const GAMMA_MIN: f32 = 0.2;
+
 #[derive(Clone, Copy, Debug)]
 pub struct ParamInfo {
     pub group: Group,
@@ -108,7 +113,11 @@ params! {
     Pitch, Composition, "pitch", "Pitch", -100.0, 100.0, 0.0;
     Yaw, Composition, "yaw", "Yaw", -100.0, 100.0, 0.0;
     Zoom, Composition, "zoom", "Zoom (%)", 100.0, 400.0, 100.0;
+    ShiftX, Composition, "shift_x", "Position X", -100.0, 100.0, 0.0;
+    ShiftY, Composition, "shift_y", "Position Y", -100.0, 100.0, 0.0;
     Fisheye, Composition, "fisheye", "Fisheye", -100.0, 100.0, 0.0;
+    FisheyeCx, Composition, "fisheye_cx", "Fisheye centre X", -100.0, 100.0, 0.0;
+    FisheyeCy, Composition, "fisheye_cy", "Fisheye centre Y", -100.0, 100.0, 0.0;
     // Heal: the strokes are a list; this is the whole-picture skin smoothing amount.
     SkinSmooth, Heal, "skin_smooth", "Skin smooth", 0.0, 100.0, 0.0;
     // Film.
@@ -204,6 +213,10 @@ impl RetouchKind {
     }
 }
 
+/// The feather of a stroke saved before feathering existed: the round brush's old fixed soft edge faded from 55% of the
+/// radius out, so 45% of it was the fade. Files without a `feather` key get this, and look exactly as they did.
+pub const OLD_RETOUCH_FEATHER: f32 = 0.45;
+
 /// One heal / clone / remove / patch / red-eye action. Geometry is in 0..1 of the *uncropped, unturned* picture, so the
 /// stroke stays on the same pixels when the crop or the angle changes.
 #[derive(Clone, PartialEq, Debug)]
@@ -211,6 +224,14 @@ pub struct Retouch {
     pub kind: RetouchKind,
     /// Brush radius as a fraction of the picture's longer side.
     pub radius: f32,
+    /// Share of the radius that fades out at the brush's edge (0 = a hard edge, 1 = soft all the way in). New strokes
+    /// start at 0.5; old pair files, which never had it, read as [`OLD_RETOUCH_FEATHER`].
+    pub feather: f32,
+    /// How much of the stroke's result is mixed into the picture under it (1 = the repair as it is, 0 = no change at
+    /// all). Old pair files, which never had it, read as 1 and look the same.
+    pub opacity: f32,
+    /// Off strokes stay in the list (and can be switched back on) but are not painted.
+    pub on: bool,
     /// Clone / heal: where the pixels are taken from (the stroke is the destination).
     pub source: Option<(f32, f32)>,
     pub points: Vec<(f32, f32)>,
@@ -319,7 +340,8 @@ impl Recipe {
     /// Set a slider by index. The slider itself moves inside `min..=max`, but a number typed by hand may go beyond it, up to
     /// `TYPED_LIMIT` (each step of the engine clamps what it computes, so any such value is safe).
     pub fn set_index(&mut self, i: usize, value: f32) {
-        self.v[i] = if value.is_finite() { value.clamp(-TYPED_LIMIT, TYPED_LIMIT) } else { PARAMS[i].default };
+        let v = if value.is_finite() { value.clamp(-TYPED_LIMIT, TYPED_LIMIT) } else { PARAMS[i].default };
+        self.v[i] = if i == P::Gamma as usize { v.max(GAMMA_MIN) } else { v };
     }
 
     pub fn is_default(&self, i: usize) -> bool {
@@ -358,9 +380,9 @@ impl Recipe {
         [P::Sharpen, P::Clarity, P::Bloom, P::SkinSmooth, P::NoiseLuma, P::NoiseChroma, P::Grain, P::FilmBlur].iter().all(|&p| self.get(p) == 0.0)
     }
 
-    /// No keystone and no zoom.
+    /// No keystone, no zoom and no position shift.
     pub fn perspective_identity(&self) -> bool {
-        self.get(P::Pitch) == 0.0 && self.get(P::Yaw) == 0.0 && self.get(P::Zoom) == 100.0
+        self.get(P::Pitch) == 0.0 && self.get(P::Yaw) == 0.0 && self.get(P::Zoom) == 100.0 && self.get(P::ShiftX) == 0.0 && self.get(P::ShiftY) == 0.0
     }
 
     /// No radial lens distortion.
@@ -470,8 +492,9 @@ mod tests {
     #[test]
     fn default_recipe_is_identity_and_each_slider_breaks_it() {
         assert!(Recipe::default().is_identity());
-        // Settings of another effect: on their own they change nothing, so they are not "an edit".
-        let modifiers = ["sharpen_radius", "vignette_mid", "vignette_feather", "bloom_threshold", "bloom_radius", "lut_strength", "grain_size", "grain_rough", "grain_color"];
+        // Settings of another effect: on their own they change nothing, so they are not "an edit" (the fisheye centre
+        // only matters once there is some fisheye).
+        let modifiers = ["sharpen_radius", "vignette_mid", "vignette_feather", "bloom_threshold", "bloom_radius", "lut_strength", "grain_size", "grain_rough", "grain_color", "fisheye_cx", "fisheye_cy"];
         for i in 0..PARAM_COUNT {
             if modifiers.contains(&PARAMS[i].key) {
                 continue;
@@ -502,6 +525,20 @@ mod tests {
         assert!(r.invert, "colour group untouched");
         r.reset_group(Group::Color);
         assert!(r.is_identity());
+    }
+
+    #[test]
+    fn gamma_zero_or_negative_is_held_at_a_usable_minimum() {
+        for g in [0.0, -1.0, -1.0e6] {
+            let mut r = Recipe::default();
+            r.set(P::Gamma, g);
+            assert_eq!(r.get(P::Gamma), GAMMA_MIN, "gamma {g}");
+            assert!(r.get(P::Gamma) > 0.0);
+        }
+        // A normal value is untouched.
+        let mut r = Recipe::default();
+        r.set(P::Gamma, 2.5);
+        assert_eq!(r.get(P::Gamma), 2.5);
     }
 
     #[test]
